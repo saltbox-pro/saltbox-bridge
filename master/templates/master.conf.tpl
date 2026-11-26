@@ -20,6 +20,7 @@ file_recv_max_size: 100
 log_level: '${SALT_MASTER_LOG_LEVEL}'
 log_level_logfile: 'quiet'
 log_fmt_console: '%(asctime)s %(colorlevel)s %(colorname)s %(colormsg)s'
+loop_interval: 60  # Affects presence event, default 60 (sec)
 presence_events: True
 minion_data_cache: True
 job_cache: False
