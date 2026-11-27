@@ -17,7 +17,7 @@
 {% set
   salt_ver_ok =
     salt['pkg_resource.version_compare'](salt_ver, '>=', salt_ver_range[0])
-    or salt['pkg_resource.version_compare'](salt_ver, '<=', salt_ver_range[1])
+    and salt['pkg_resource.version_compare'](salt_ver, '<=', salt_ver_range[1])
 %}
 
 Check Salt version:
