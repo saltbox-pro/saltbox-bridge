@@ -66,11 +66,6 @@ jinja_render.py 'REDIS_USERNAME REDIS_PASSWORD' \
   < /root/templates/saltbox.conf.j2 \
   > /etc/salt/saltbox
 
-if [ ! -f /srv/roster/roster ]; then
-  mkdir --parents /srv/roster/
-  cp /srv/salt_master_local/files/roster /srv/roster/roster
-fi
-
 migrate_keypair '/etc/salt/pki/master'
 
 echo "${0} args to eval: ${*}"

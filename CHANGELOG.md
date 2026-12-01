@@ -9,10 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Local Salt SSH roster per master: `master.conf.tpl` sets `roster_file` to
-  `/srv/roster/roster`. `entrypoint.sh` and `install_master.sh` create it from
-  a fully commented template describing the roster format if it is missing, an
-  existing file is never overwritten.
+- TODO deployment
 
 ### Changed
 
@@ -42,6 +39,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   were sent again on every processed event.
 - Delator: import Redis exceptions at runtime, a Redis error raised `NameError`
   instead of buffering the event.
+
+### Removed
+
+- TODO adopt_master script, install_master script
+- Obsolete GPG config
 
 ## [0.4.0] - 2026-10-13
 
