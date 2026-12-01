@@ -54,16 +54,16 @@ REDIS_PASSWORD="$(cat "$REDIS_PASSWORD_FILE")"
 export REDIS_PASSWORD
 
 mkdir --parents /etc/salt/master.d/
-envsubst '$SALT_MASTER_ID,$SALT_MASTER_LOG_LEVEL' \
-  < /root/templates/master.conf.tpl \
+jinja_render.py 'SALT_MASTER_ID SALT_MASTER_LOG_LEVEL' \
+  < /root/templates/master.conf.j2 \
   > /etc/salt/master.d/master.conf
 
-envsubst '$SALT_MINION_LOG_LEVEL' \
-  < /root/templates/minion.conf.tpl \
+jinja_render.py 'SALT_MINION_LOG_LEVEL' \
+  < /root/templates/minion.conf.j2 \
   > /etc/salt/minion
 
-envsubst '$REDIS_USERNAME $REDIS_PASSWORD' \
-  < /root/templates/saltbox.conf.tpl \
+jinja_render.py 'REDIS_USERNAME REDIS_PASSWORD' \
+  < /root/templates/saltbox.conf.j2 \
   > /etc/salt/saltbox
 
 if [ ! -f /srv/roster/roster ]; then
@@ -75,3 +75,5 @@ migrate_keypair '/etc/salt/pki/master'
 
 echo "${0} args to eval: ${*}"
 exec "$@"
+
+# vi: shiftwidth=2

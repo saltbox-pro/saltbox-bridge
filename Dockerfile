@@ -60,7 +60,6 @@ set -e
 mkdir --parents /var/cache/apt/archives/partial/ /var/lib/apt/lists/partial/
 apt-get update
 apt-get install --yes \
-  gettext \
   git \
   glibc-utils \
   gnupg \
@@ -73,6 +72,7 @@ EOF
 RUN mkdir --parents /var/cache/salt/master/ /var/lib/saltbox-bridge/
 
 COPY --chmod=755 master/entrypoint.sh /usr/local/bin/
+COPY --chmod=755 master/jinja_render.py /usr/local/bin/
 COPY --chmod=644 master/config/saltbox_master_id.conf /etc/salt/master.d/
 COPY --chmod=u=rwX,go=rX master/templates/ /root/templates/
 COPY --chmod=u=rwX,go=rX master/salt_master_local/ /srv/salt_master_local/
@@ -142,8 +142,10 @@ RUN \
 set -e
 mkdir --parents /var/cache/apt/archives/partial/ /var/lib/apt/lists/partial/
 apt-get update
-apt-get install --yes fusioninventory-agent=2.6-alt3 \
-                      less=633-alt1
+apt-get install --yes \
+  fusioninventory-agent \
+  less \
+;
 EOF
 
 RUN mkdir --parents /etc/salt/minion.d/

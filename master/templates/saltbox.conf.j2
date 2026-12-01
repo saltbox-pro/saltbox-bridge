@@ -2,8 +2,8 @@
 
 # Redis conf:
 redis_host: 'redis-salt'
-redis_username: '${REDIS_USERNAME}'
-redis_password: '${REDIS_PASSWORD}'
+redis_username: '{{ redis_username }}'
+redis_password: '{{ redis_password }}'
 redis_ssl_use: true
 redis_ssl_ca_certs: '/etc/redis/certs/ca.crt'
 
