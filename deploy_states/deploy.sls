@@ -12,6 +12,8 @@
 #
 # Requires Jinja renderer
 
+# TODO Check master default_include
+
 # TODO Offline install
 # pip wheel . --wheel-dir ./wheels/
 
@@ -60,6 +62,15 @@ Put Salt.Box Bridge {{ src }}:
     - makedirs: True
 {% endfor %}
 
+Create required directories:
+  file.directory:
+    - names:
+      - '/var/lib/saltbox-bridge/'
+    - user: root
+    - group: root
+    - mode: 755
+    - makedirs: True
+
 Copy Redis CA certificate:
   file.managed:
     - name: '/etc/salt/ssl/redis-ca.crt'
@@ -69,6 +80,30 @@ Copy Redis CA certificate:
     - mode: 644
     - makedirs: True
 
-Update Salt Master config: {}
+# TODO Wait for Redis?
+
+Update Salt Master config:
+  file.managed:
+    - name: '/etc/salt/master.d/zz-saltbox.conf'  # zz to be the last
+    - source: 'salt:///master/templates/master.conf.j2'
+    - template: jinja
+    - user: root
+    - group: root
+    - mode: 644
+    - makedirs: True
+# TODO Separate obligatory vars in template
+    - defaults:
+      salt_master_log_level: WARNING
+    - context: {}
+
+Manage Salt.Box Bridge config:
+  file.managed:
+    - name: '/etc/salt/saltbox'
+    - source: 'salt:///master/templates/saltbox.conf.j2'
+    - template: jinja
+    - user: root
+    - group: root
+    - mode: 644
+    - makedirs: True
 
 Restart Salt Master: {}
