@@ -1,0 +1,9 @@
+#
+#saltbox_master_id: 'FIXME'
+
+#
+#redis_username: 'redis'
+
+#redis_password: 'SETME'
+
+#salt_master_id: 'FIXME'

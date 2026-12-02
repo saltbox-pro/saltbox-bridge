@@ -3,16 +3,13 @@
 # Install Salt.Box Bridge to existing Salt Master and connect to Salt.Box
 #
 #  sudo ./bin/sb-compose.sh cp redis-salt:/etc/redis/certs/ca.crt ./redis-ca.crt
-
 #
-# sudo salt-call \
-#   --config-dir="$(mktemp -d)" --log-level=info \
-#    --local --file-root="$(pwd)" \
-#    state.sls deploy_states.deploy
+# Clear way to apply is to edit `./vars.yaml` file then apply:
 #
-# Requires Jinja renderer
-
-# TODO Rename this dir
+#   sudo salt-call --local \
+#     --config-dir="$(mktemp -d)" --log-level=info --file-root='.' \
+#     state.sls formula
+#
 
 # TODO Check master default_include
 
@@ -21,9 +18,18 @@
 
 {% set repo_root = salt['config.get']('file_roots')[saltenv][0] %}
 
-{% set redis_ca_path = pillar.get('redis_ca_path', '%s/redis-ca.crt' % repo_root) %}
-# TODO To pillar, no default
-{% set salt_ver_range = pillar.get('salt_version_range', ('3006.9', '3008.5')) %}
+{# Get values from file #}
+{% set _vars_file = salt['pillar.get'](
+    'vars_file', '%s/formula/vars.yaml' % repo_root
+) %}
+{% import_yaml _vars_file as _vars_file_data %}
+{# Override vars values with pillars #}
+{% set vars = salt['slsutil.merge'](_vars_file_data, pillar) %}
+{# Do not use pillar after the next line #}
+{% set pillar = None %}
+
+{% set redis_ca_path = vars.get('redis_ca_path', '%s/redis-ca.crt' % repo_root) %}
+{% set salt_ver_range = vars.get('salt_version_range', ('3006.9', '3008.5')) %}
 
 {% set sync_dirs = {
   'engines': '/srv/salt_extmod/engines',
@@ -92,7 +98,7 @@ Manage Salt.Box specific Master ID:
     - name: '/etc/salt/master.d/saltbox_master_id.conf'
     - contents: |
         # Salt.Box instance uniq ID for the Master
-        salt_box_master_id: {{ pillar['saltbox_master_id'] | yaml_dquote }}
+        salt_box_master_id: {{ vars['saltbox_master_id'] | yaml_dquote }}
 
         # vi: syn=yaml
     - user: root
@@ -112,7 +118,7 @@ Update Salt Master config:
 # TODO Separate obligatory vars in template
     - defaults:
       salt_master_log_level: WARNING  # FIXME Do not touch in conf
-    - context: {{ pillar }}
+    - context: {{ vars }}
 
 Manage Salt.Box Bridge config:
   file.managed:
@@ -123,7 +129,7 @@ Manage Salt.Box Bridge config:
     - group: root
     - mode: 644
     - makedirs: True
-    - context: {{ pillar }}
+    - context: {{ vars }}
 
 Restart Salt Master:
   service.running:
