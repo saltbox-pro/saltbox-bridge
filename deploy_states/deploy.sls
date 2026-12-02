@@ -12,14 +12,19 @@
 #
 # Requires Jinja renderer
 
+# TODO Rename this dir
+
 # TODO Check master default_include
 
 # TODO Offline install
 # pip wheel . --wheel-dir ./wheels/
 
 {% set repo_root = salt['config.get']('file_roots')[saltenv][0] %}
+
 {% set redis_ca_path = pillar.get('redis_ca_path', '%s/redis-ca.crt' % repo_root) %}
+# TODO To pillar, no default
 {% set salt_ver_range = pillar.get('salt_version_range', ('3006.9', '3008.5')) %}
+
 {% set sync_dirs = {
   'engines': '/srv/salt_extmod/engines',
   'runners': '/srv/salt_extmod/runners',
@@ -82,6 +87,19 @@ Copy Redis CA certificate:
 
 # TODO Wait for Redis?
 
+Manage Salt.Box specific Master ID:
+  file.managed:
+    - name: '/etc/salt/master.d/saltbox_master_id.conf'
+    - contents: |
+        # Salt.Box instance uniq ID for the Master
+        salt_box_master_id: {{ pillar['saltbox_master_id'] | yaml_dquote }}
+
+        # vi: syn=yaml
+    - user: root
+    - group: root
+    - mode: 644
+    - makedirs: True
+
 Update Salt Master config:
   file.managed:
     - name: '/etc/salt/master.d/zz-saltbox.conf'  # zz to be the last
@@ -93,8 +111,8 @@ Update Salt Master config:
     - makedirs: True
 # TODO Separate obligatory vars in template
     - defaults:
-      salt_master_log_level: WARNING
-    - context: {}
+      salt_master_log_level: WARNING  # FIXME Do not touch in conf
+    - context: {{ pillar }}
 
 Manage Salt.Box Bridge config:
   file.managed:
@@ -105,5 +123,10 @@ Manage Salt.Box Bridge config:
     - group: root
     - mode: 644
     - makedirs: True
+    - context: {{ pillar }}
 
-Restart Salt Master: {}
+Restart Salt Master:
+  service.running:
+    - name: salt-master
+    - enable: True
+    - restart: True
