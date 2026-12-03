@@ -43,7 +43,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Removed
 
 - TODO adopt_master script, install_master script
-- Obsolete GPG config
+- Obsolete GPG stuff
 
 ## [0.4.0] - 2026-10-13
 

@@ -55,7 +55,7 @@ class Settings(BaseSettings):
     faststream_app_sleep_time: float = 0.001
     delator_wait_time: int = 5
     runner_wait_time: int = 5
-    runner_sleep_timeout: float = 0.0000001
+    runner_sleep_timeout: float = 0.0000001  # FIXME (a.karmanov): Unused
     runner_batch_size: int = 100
     runner_max_retries_to_run_job: int = 10
 
@@ -77,14 +77,8 @@ class Settings(BaseSettings):
     sshfs_source: Path = Path('/srv/sshfs/')
     sshfs_destination: Path = Path('/srv/sshfs/')
 
-    # GPG
-    gpg_key_length: int = 4096
-    gog_key_name_real: str = 'Saltbox master - {master}'
-    gpg_key_email: str = '{master}@saltbox.pro'
-    gpg_key_comment: str = 'This is a certificate for saltbox services'
-
     # Metric
-    is_metric_enabled: bool = True
+    is_metric_enabled: bool = True  # FIXME (a.karmanov): Unused
 
     model_config = SettingsConfigDict(yaml_file='/etc/salt/saltbox')
 

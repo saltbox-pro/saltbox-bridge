@@ -119,15 +119,3 @@ class SaltCaller:
             status=MasterSyncStatus.SUCCEED if msg == 'pong' else MasterSyncStatus.ERROR,
             time=utc_now(),
         )
-
-    def encrypt_data(
-        self,
-        text: str,
-        recipients: str | list[str] | None = None,
-        gnupghome: str = '/etc/salt/gpgkeys',
-    ) -> Any:
-        kwargs: dict[str, Any] = {'text': text, 'gnupghome': gnupghome, 'bare': True}
-        if recipients:
-            kwargs['recipients'] = recipients
-
-        return self.caller.cmd('gpg.encrypt', **kwargs)
