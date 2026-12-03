@@ -2,12 +2,26 @@
 # All values here are obligatory.
 
 # Salt.Box Master ID MUST be unique for each master
-#saltbox_master_id: 'FIXME'
+#saltbox_master_id: "FIXME"
+
+# Salt.Box Redis socket to connect
+# Tune if on remote host
+# WARN: By default Salt.Box Compose does not expose it to remote hosts!
+redis_socket: "localhost:6379"
 
 # Salt.Box Compose REDIS_SALT_USERNAME var
 # Default value is usual
-redis_username: 'redis'
+redis_username: "redis"
 
 # Usually should be obtained in saltbox-compose dir:
 # cat secrets/redis_salt_password
-#redis_password: 'CHANGE_ME'
+#redis_password: "CHANGE_ME"
+
+# Salt.Box sshfs service socket
+salt_conf_server: "localhost"
+salt_conf_port: 1022
+
+# Salt.Box sshfs service socket
+# Usually matches salt_conf_*
+sshfs_server: "localhost"
+sshfs_port: 1022

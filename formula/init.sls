@@ -1,5 +1,7 @@
 ---
 
+# TODO Update README
+
 # Install Salt.Box Bridge to existing Salt Master and connect to Salt.Box
 #
 #  sudo ./bin/sb-compose.sh cp redis-salt:/etc/redis/certs/ca.crt ./redis-ca.crt
@@ -14,7 +16,7 @@
 # TODO Check master default_include
 # TODO Deal with overrided mappings and lists
 
-# TODO Offline install
+# TODO (a.karmanov): Offline install
 # pip wheel . --wheel-dir ./wheels/
 
 {% set repo_root = salt['config.get']('file_roots')[saltenv][0] %}
@@ -127,6 +129,8 @@ Manage Salt.Box Bridge config:
     - group: root
     - mode: 644
     - makedirs: True
+    - defaults:
+        for_container: False
     - context: {{ vars }}
 
 Restart Salt Master:
