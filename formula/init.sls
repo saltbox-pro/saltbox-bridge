@@ -137,4 +137,6 @@ Restart Salt Master:
   service.running:
     - name: salt-master
     - enable: True
-    - restart: True
+  module.run:
+    - service.restart:
+      - name: salt-master
