@@ -7,6 +7,7 @@
 #  sudo ./bin/sb-compose.sh cp redis-salt:/etc/redis/certs/ca.crt ./redis-ca.crt
 #
 # Clear way to apply is to edit `./vars.yaml` file then apply:
+# WARN: Paths containing quotes may break configs
 #
 #   sudo salt-call --local \
 #     --config-dir="$(mktemp -d)" --log-level=info --file-root='.' \
@@ -31,9 +32,10 @@
 {# Do not use pillar after the next line #}
 {% set pillar = None %}
 
-{% set redis_ca_path = vars.get('redis_ca_path', '%s/redis-ca.crt' % repo_root) %}
+{% set redis_ca_src = vars.get('redis_ca_path', '%s/redis-ca.crt' % repo_root) %}
 {% set salt_ver_range = vars.get('salt_version_range', ('3006.9', '3008.5')) %}
 
+{% set redis_ca_dst = '/etc/salt/ssl/redis-ca.crt' -%}
 {% set sync_dirs = {
   'engines': '/srv/salt_extmod/engines',
   'runners': '/srv/salt_extmod/runners',
@@ -62,6 +64,7 @@ Install Salt.Box Bridge Python package:
   pip.installed:
     - name: '{{ repo_root }}'
     - bin_env: "{{ grains['pythonexecutable'] }}"
+    - failhard: True
 
 {% for src, dst in sync_dirs.items() %}
 Put Salt.Box Bridge {{ src }}:
@@ -74,6 +77,7 @@ Put Salt.Box Bridge {{ src }}:
     - dir_mode: 755
     - file_mode: 644
     - makedirs: True
+    - failhard: True
 {% endfor %}
 
 Create required directories:
@@ -84,15 +88,17 @@ Create required directories:
     - group: root
     - mode: 755
     - makedirs: True
+    - failhard: True
 
 Copy Redis CA certificate:
   file.managed:
-    - name: '/etc/salt/ssl/redis-ca.crt'
-    - source: 'file://{{ redis_ca_path }}'
+    - name: {{ redis_ca_dst | yaml_encode }}
+    - source: {{ ('file://' ~ redis_ca_src) | yaml_encode }}
     - user: root
     - group: root
     - mode: 644
     - makedirs: True
+    - failhard: True
 
 Manage Salt.Box specific Master ID:
   file.managed:
@@ -106,6 +112,7 @@ Manage Salt.Box specific Master ID:
     - group: root
     - mode: 644
     - makedirs: True
+    - failhard: True
 
 Update Salt Master config:
   file.managed:
@@ -119,6 +126,7 @@ Update Salt Master config:
     - defaults:
         for_container: False
     - context: {{ vars }}
+    - failhard: True
 
 Manage Salt.Box Bridge config:
   file.managed:
@@ -130,13 +138,17 @@ Manage Salt.Box Bridge config:
     - mode: 644
     - makedirs: True
     - defaults:
+        redis_ssl_ca_cert: {{ redis_ca_dst | yaml_encode }}
         for_container: False
-    - context: {{ vars }}
+    - context: {{ vars | json }}
+    - failhard: True
 
 Restart Salt Master:
   service.running:
     - name: salt-master
     - enable: True
+    - failhard: True
   module.run:
     - service.restart:
       - name: salt-master
+    - failhard: True

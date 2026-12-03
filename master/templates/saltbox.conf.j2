@@ -3,6 +3,7 @@
 
 {% if for_container -%}
     {% set redis_socket = 'redis-salt' -%}
+    {% set redis_ssl_ca_cert = '/etc/redis/certs/ca.crt' -%}
     {% set salt_conf_server = 'sshfs' -%}
     {% set salt_conf_port = 1022 -%}
     {% set salt_conf_custom_sync_on = false -%}
@@ -24,7 +25,7 @@ redis_host: "{{ redis_socket }}"
 redis_username: "{{ redis_username }}"
 redis_password: "{{ redis_password }}"
 redis_ssl_use: true
-redis_ssl_ca_certs: "/etc/redis/certs/ca.crt"
+redis_ssl_ca_certs: "{{ redis_ssl_ca_cert }}"
 
 # Time to live for job returns and grains (sec)
 expire: 604800
