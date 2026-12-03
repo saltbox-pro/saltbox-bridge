@@ -1,9 +1,13 @@
-#
+# Variables for Salt.Box bridge deployment formula.
+# All values here are obligatory.
+
+# Salt.Box Master ID MUST be unique for each master
 #saltbox_master_id: 'FIXME'
 
-#
-#redis_username: 'redis'
+# Salt.Box Compose REDIS_SALT_USERNAME var
+# Default value is usual
+redis_username: 'redis'
 
-#redis_password: 'SETME'
-
-#salt_master_id: 'FIXME'
+# Usually should be obtained in saltbox-compose dir:
+# cat secrets/redis_salt_password
+#redis_password: 'CHANGE_ME'

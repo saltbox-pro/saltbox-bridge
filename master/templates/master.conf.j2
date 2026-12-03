@@ -1,44 +1,67 @@
 {# No SaltStack extended Jinja filters supported -#}
+{% set for_container = for_container | default(True) -%}
 
+{% if for_container -%}
 id: '{{ salt_master_id }}'  # Changing requires old keys migration
 
+{% endif -%}
+
+{# TODO Overrided defaults for maps'n'lists? E. g. default roots -#}
 module_dirs:
   - /srv/salt_extmod/
-# TODO Overrided defaults for maps'n'lists? E. g. default roots
+
 file_roots:
   base:
     - /srv/salt_custom/
     - /srv/salt_local/
     - /srv/saltbox_salt/
     - /srv/sshfs/  # Serve "big" files both with `ssh://` and `salt://`
-file_ignore_glob:
-  - '*/.git/*'
-  - '*.pyc'
-  - '*.swp'
-roster_file: '/srv/roster/roster'  # For future usage
-auto_accept: true
-# Allow minions to push files to the master (client file-manager download via cp.push).
-file_recv: True
-file_recv_max_size: 100
-log_level: '{{ salt_master_log_level }}'
-log_level_logfile: 'quiet'
-log_fmt_console: '%(asctime)s %(colorlevel)s %(colorname)s %(colormsg)s'
-loop_interval: 60  # Affects presence event, default 60 (sec)
-presence_events: True
-minion_data_cache: True
-job_cache: False
-minimum_auth_version: 2
+
 engines:
   - saltbox_delator: {}
   - saltbox_agent: {}
   - saltbox_job_runner: {}
+
+{# TODO Rm unused -#}
 gpg_keydir: '/etc/salt/gpgkeys'
+
 ext_pillar:
   - core_pillar: {}
 
+{# TODO Subfile -#}
 schedule:
   saltbox_delator_cleanup:
     hours: 3
     function: saltbox_delator.cleanup_expired_jobs
+
+{% if for_container -%}
+file_ignore_glob:
+  - '*/.git/*'
+  - '*.pyc'
+  - '*.swp'
+
+log_level: '{{ salt_master_log_level }}'
+log_level_logfile: 'quiet'
+log_fmt_console: '%(asctime)s %(colorlevel)s %(colorname)s %(colormsg)s'
+
+{% endif -%}
+
+# Accept minion keys
+auto_accept: true
+# Compatible to elder minions
+minimum_auth_version: 2
+
+roster_file: '/srv/roster/roster'  # For future usage
+
+# To obtain minion files with cp.push
+file_recv: True
+file_recv_max_size: 100
+
+presence_events: True
+# Affects presence event, default 60 (sec)
+loop_interval: 60
+
+minion_data_cache: True
+job_cache: False
 
 # vi: syn=yaml

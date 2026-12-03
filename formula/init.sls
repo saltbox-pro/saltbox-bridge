@@ -12,6 +12,7 @@
 #
 
 # TODO Check master default_include
+# TODO Deal with overrided mappings and lists
 
 # TODO Offline install
 # pip wheel . --wheel-dir ./wheels/
@@ -91,8 +92,6 @@ Copy Redis CA certificate:
     - mode: 644
     - makedirs: True
 
-# TODO Wait for Redis?
-
 Manage Salt.Box specific Master ID:
   file.managed:
     - name: '/etc/salt/master.d/saltbox_master_id.conf'
@@ -115,9 +114,8 @@ Update Salt Master config:
     - group: root
     - mode: 644
     - makedirs: True
-# TODO Separate obligatory vars in template
     - defaults:
-      salt_master_log_level: WARNING  # FIXME Do not touch in conf
+        for_container: False
     - context: {{ vars }}
 
 Manage Salt.Box Bridge config:
