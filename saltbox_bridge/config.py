@@ -55,7 +55,6 @@ class Settings(BaseSettings):
     faststream_app_sleep_time: float = 0.001
     delator_wait_time: int = 5
     runner_wait_time: int = 5
-    runner_sleep_timeout: float = 0.0000001  # FIXME (a.karmanov): Unused
     runner_batch_size: int = 100
     runner_max_retries_to_run_job: int = 10
 
@@ -76,9 +75,6 @@ class Settings(BaseSettings):
     sshfs_user: str = 'saltbox'
     sshfs_source: Path = Path('/srv/sshfs/')
     sshfs_destination: Path = Path('/srv/sshfs/')
-
-    # Metric
-    is_metric_enabled: bool = True  # FIXME (a.karmanov): Unused
 
     model_config = SettingsConfigDict(yaml_file='/etc/salt/saltbox')
 
