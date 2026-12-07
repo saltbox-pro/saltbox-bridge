@@ -11,6 +11,8 @@
 #
 #   sudo ./bin/sb-compose.sh cp redis-salt:/etc/redis/certs/ca.crt ./redis-ca.crt
 #
+# Then put the `redis-ca.crt` to root of current repository.
+#
 # Clear way to apply is to edit `./vars.yaml` file then apply:
 # WARN: Paths containing quotes may break configs
 #
@@ -18,9 +20,6 @@
 #   --config-dir="$(mktemp -d)" --log-level=info --file-root='.' \
 #   state.sls formula
 #
-
-# TODO Check master default_include
-# TODO Deal with overrided mappings and lists
 
 # TODO (a.karmanov): Offline install
 # pip wheel . --wheel-dir ./wheels/
@@ -95,11 +94,46 @@ Check {{ opt }} not in main config:
 
             salt-run config.get {{ opt }}
                                 ^{{ '-' * (opt | length - 1) }}
+  {% else %}
+    - comment: OK
   {% endif %}
     - changes: false
     - failhard: true
     - result: {{ not opt_found }}
 {% endfor %}
+
+{% set default_include_val = salt['cmd.run'](
+  'salt-run config.get default_include --out=json',
+  redirect_stderr=False,
+) | load_json %}
+# Actually normally must be string, but to check is more safe
+{% if default_include_val is string %}
+  {% set default_include_val = [default_include_val] | select | list %}
+{% endif %}
+{% set include_val = salt['cmd.run'](
+  'salt-run config.get include --out=json',
+  redirect_stderr=False,
+) | load_json %}
+{% if include_val is string %}
+  {% set include_val = [include_val] | select | list %}
+{% endif %}
+{% set includes = default_include_val + include_val %}
+{% set includes_ok = (
+  '/etc/salt/master.d/*.conf' in includes
+  or 'master.d/*.conf' in includes
+) %}
+Check Master config includes:
+  test.configurable_test_state:
+{% if not includes_ok %}
+    - comment: |
+        Default include "master.d/*.conf" required, but not found.
+        Current includes are: {{ includes }}
+{% else %}
+    - comment: OK
+{% endif %}
+    - changes: false
+    - failhard: true
+    - result: {{ includes_ok }}
 
 Install Salt.Box Bridge Python package:
   pip.installed:
