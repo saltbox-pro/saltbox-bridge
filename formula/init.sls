@@ -98,14 +98,14 @@ Copy Redis CA certificate:
     - group: root
     - mode: 644
     - makedirs: True
-    - failhard: True
+      - failhard: True
 
 Manage Salt.Box specific Master ID:
   file.managed:
     - name: '/etc/salt/master.d/saltbox_master_id.conf'
     - contents: |
         # Salt.Box instance uniq ID for the Master
-        salt_box_master_id: {{ vars['saltbox_master_id'] | yaml_dquote }}
+        saltbox_master_id: {{ vars['saltbox_master_id'] | yaml_dquote }}
 
         # vi: syn=yaml
     - user: root

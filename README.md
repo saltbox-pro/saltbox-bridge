@@ -182,7 +182,7 @@ sudo python3 ./bin/adopt_existing_master.py \
 - `--saltbox-dir`: directory containing the `saltbox-compose` checkout to
   read connection details from
 - `--master-id`: Salt Master id to use, a generated one by default. An
-  existing `salt_box_master_id` already configured in `/etc/salt/saltbox`
+  existing `saltbox_master_id` already configured in `/etc/salt/saltbox`
   always takes priority
 - `--ignore-version-check`, `--debug`: optional flags
 

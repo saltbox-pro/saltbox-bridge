@@ -25,6 +25,7 @@ from salt.exceptions import SaltNoMinionsFound  # type: ignore
 
 from saltbox_bridge.config import SETTINGS, configure_logging
 from saltbox_bridge.redis import get_redis_client
+from saltbox_bridge.utils.compat import get_saltbox_master_id
 from saltbox_bridge.utils.core_connector import CoreConnector
 from saltbox_bridge.utils.salt_connector import JobResult, SaltConnector
 
@@ -40,7 +41,7 @@ class JobRunner:
     ) -> None:
         self.redis_client = get_redis_client()
         self.salt_opts = salt_opts
-        self.master_id: str = self.salt_opts['salt_box_master_id']
+        self.master_id = get_saltbox_master_id(opts=self.salt_opts)
         self.core_connector = CoreConnector(master_id=self.master_id)
         self.salt_connector = SaltConnector(salt_opts=salt_opts, redis_client=self.redis_client)
         self.jobs_to_create_list_name = self.JOBS_TO_CREATE_SET_NAME_PATTERN.format(master_id=self.master_id)

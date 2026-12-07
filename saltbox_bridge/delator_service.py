@@ -26,6 +26,7 @@ from salt.utils.event import get_master_event  # type: ignore[import-untyped]
 
 from saltbox_bridge.config import SETTINGS, configure_logging
 from saltbox_bridge.redis import get_redis_client
+from saltbox_bridge.utils.compat import get_saltbox_master_id
 from saltbox_bridge.utils.core_connector import CoreConnector
 
 LOGGER = logging.getLogger(__name__)
@@ -35,7 +36,7 @@ class SaltBridge:
     def __init__(self, salt_opts: dict) -> None:
         self.redis_client = get_redis_client()
         self.salt_opts = salt_opts
-        self.master_id: str = self.salt_opts['salt_box_master_id']
+        self.master_id = get_saltbox_master_id(opts=self.salt_opts)
         self.core_connector = CoreConnector(master_id=self.master_id)
         self.local_buffer: list[dict] = []
         self.background_tasks: set[asyncio.Task] = set()

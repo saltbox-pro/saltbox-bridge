@@ -13,6 +13,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Rename Master option `salt_box_master_id` to `saltbox_master_id` (old name
+  works for compatibility).
+
 ### Fixed
 
 - External master installation now resolves the bridge checkout and package root,
@@ -162,3 +165,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - Initial version tag.
+
+<!--
+  vi: sw=2
+--->

@@ -28,6 +28,7 @@ from saltbox_bridge.event_bus.faststream_redis import get_faststream_app
 from saltbox_bridge.event_bus.middlewares import MastersAuthMiddleware
 from saltbox_bridge.event_bus.router import build_router
 from saltbox_bridge.redis import get_redis_client
+from saltbox_bridge.utils.compat import get_saltbox_master_id
 from saltbox_bridge.utils.core_connector import CoreConnector
 from saltbox_bridge.utils.salt_caller import SaltCaller
 from saltbox_bridge.utils.salt_connector import SaltConnector
@@ -40,7 +41,7 @@ async def _async_start(salt_opts: dict | None) -> None:
         salt_opts = salt.config.client_config('/etc/salt/master')
     configure_logging(format=f'{salt_opts["log_fmt_console"]} (Bridge Agent)')
 
-    salt_master = salt_opts['salt_box_master_id']
+    salt_master = get_saltbox_master_id(opts=salt_opts)
     core_connector = CoreConnector(master_id=salt_master)
     salt_caller = SaltCaller(core_connector)
 

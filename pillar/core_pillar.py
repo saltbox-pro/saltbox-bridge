@@ -11,6 +11,7 @@ from redis.exceptions import TimeoutError as RedisTimeoutError
 from saltbox_bridge_messages import BridgePillarDataRequest
 
 from saltbox_bridge.exceptions import CorePillarError
+from saltbox_bridge.utils.compat import get_saltbox_master_id
 from saltbox_bridge.utils.core_connector import CoreConnector
 
 # stub for static analyzers: __opts__ injected by salt loader at runtime
@@ -40,10 +41,10 @@ async def async_ext_pillar(
     if opts.get('pillarenv_from_saltenv', False) and 'saltenv' in opts and pillarenv == 'base':
         pillarenv = opts.get('saltenv', 'base')
 
-    master_id = opts.get('salt_box_master_id')
+    master_id = get_saltbox_master_id(opts=opts)
 
     if not master_id or not isinstance(master_id, str):
-        LOGGER.warning('salt_box_master_id is not set or invalid in __opts__, cannot retrieve pillar data from Core')
+        LOGGER.warning('saltbox_master_id is not set or invalid in __opts__, cannot retrieve pillar data from Core')
         return {}
 
     core_connector = CoreConnector(master_id=master_id)
@@ -71,7 +72,7 @@ async def async_ext_pillar(
         LOGGER.warning(msg)
         return {'_errors': [msg]}
     except (RedisConnectionError, RedisTimeoutError) as ex:
-        msg: str = (
+        msg = (
             f'Redis is not available, pillar data from minion {minion_id!r} and env {pillarenv!r} is not available, '
             f'it will be requested again on the next pillar refresh or state run: {ex}'
         )

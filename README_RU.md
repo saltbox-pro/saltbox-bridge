@@ -187,7 +187,7 @@ sudo python3 ./bin/adopt_existing_master.py \
 - `--saltbox-dir`: каталог с копией `saltbox-compose`, из которой читаются
   параметры подключения
 - `--master-id`: ID Salt Master, по умолчанию генерируется автоматически.
-  Уже настроенный `salt_box_master_id` в `/etc/salt/saltbox` всегда имеет
+  Уже настроенный `saltbox_master_id` в `/etc/salt/saltbox` всегда имеет
   приоритет
 - `--ignore-version-check`, `--debug`: опциональные флаги
 
