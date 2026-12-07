@@ -1,8 +1,8 @@
 # Variables for Salt.Box bridge deployment formula.
 # All values here are obligatory.
 
-# Salt.Box Master ID MUST be unique for each master
-#saltbox_master_id: "FIXME"
+# Salt.Box Master ID MUST be unique for each master!
+#saltbox_master_id: "CHANGE_ME"
 
 # Salt.Box Redis socket to connect
 # Tune if on remote host

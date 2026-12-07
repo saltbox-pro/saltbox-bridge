@@ -6,13 +6,13 @@
     {% set redis_ssl_ca_cert = '/etc/redis/certs/ca.crt' -%}
     {% set salt_conf_server = 'sshfs' -%}
     {% set salt_conf_port = 1022 -%}
-    {% set salt_conf_custom_sync_on = false -%}
+    {% set salt_conf_custom_sync_on = 'false' -%}
     {% set sshfs_server = 'sshfs' -%}
     {% set sshfs_port = 1022 -%}
-    {% set sshfs_sync_on = false -%}
+    {% set sshfs_sync_on = 'false' -%}
 {% else -%}
-    {% set salt_conf_custom_sync_on = true -%}
-    {% set sshfs_sync_on = true -%}
+    {% set salt_conf_custom_sync_on = 'true' -%}
+    {% set sshfs_sync_on = 'true' -%}
 {% endif -%}
 
 # Salt.Box Brdige settings
@@ -35,13 +35,13 @@ salt_conf_port: {{ salt_conf_port | int }}
 {% if for_container -%}
 # Out-the-box Master has corresponding files locally
 {% endif -%}
-salt_conf_custom_sync_on: {{ salt_conf_custom_sync_on | json }}
+salt_conf_custom_sync_on: {{ salt_conf_custom_sync_on }}
 
 sshfs_server: "{{ sshfs_server }}"
 sshfs_port: {{ sshfs_port | int }}
 {% if for_container -%}
 # Out-the-box Master has corresponding files locally
 {% endif -%}
-sshfs_sync_on: {{ sshfs_sync_on | json }}
+sshfs_sync_on: {{ sshfs_sync_on }}
 
 # vi: syn=yaml
