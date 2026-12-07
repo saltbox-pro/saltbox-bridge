@@ -4,14 +4,19 @@
 
 # Install Salt.Box Bridge to existing Salt Master and connect to Salt.Box
 #
-#  sudo ./bin/sb-compose.sh cp redis-salt:/etc/redis/certs/ca.crt ./redis-ca.crt
+# Requirements: Salt Master (supported version). Master must reads standard config
+# directory `/etc/salt/`. The best is clean installed Master with no customizations.
+#
+# Get required CA cert with command in Salt.Box Compose direcory:
+#
+#   sudo ./bin/sb-compose.sh cp redis-salt:/etc/redis/certs/ca.crt ./redis-ca.crt
 #
 # Clear way to apply is to edit `./vars.yaml` file then apply:
 # WARN: Paths containing quotes may break configs
 #
-#   sudo salt-call --local \
-#     --config-dir="$(mktemp -d)" --log-level=info --file-root='.' \
-#     state.sls formula
+# sudo salt-call --local \
+#   --config-dir="$(mktemp -d)" --log-level=info --file-root='.' \
+#   state.sls formula
 #
 
 # TODO Check master default_include
@@ -60,6 +65,42 @@ Check Salt version:
     - failhard: true
     - result: {{ salt_ver_ok }}
 
+# SaltStack merges maps and lists from `/etc/salt/master.d/`, it but overrides
+# `/etc/salt/master` values. Check no values will be lost after configuring.
+{% set usafe_options = [
+  'engines',
+  'ext_pillar',
+  'file_roots',
+  'module_dir',
+  'schedule',
+] %}
+
+# Missing config file is OK in general
+# State does not work with non-standard `salt-master --config-dir VALUE`
+{% set main_conf = salt['slsutil.renderer'](
+  '/etc/salt/master', default_renderer='yaml'
+) %}
+
+{% for opt in usafe_options %}
+{% set opt_found = opt in main_conf %}
+Check {{ opt }} not in main config:
+  test.configurable_test_state:
+  {% if opt_found %}
+    - comment: |
+        Option "{{ opt }}" found in "/etc/salt/master" and will be shadowed by Salt.Box config.
+
+        Consider to move "{{ opt }}" to some "/etc/salt/master.d/*.conf" file for proper merging.
+
+        After deploying Salt.Box Bridge check the resulting value with command:
+
+            salt-run config.get {{ opt }}
+                                ^{{ '-' * (opt | length - 1) }}
+  {% endif %}
+    - changes: false
+    - failhard: true
+    - result: {{ not opt_found }}
+{% endfor %}
+
 Install Salt.Box Bridge Python package:
   pip.installed:
     - name: '{{ repo_root }}'
@@ -98,7 +139,7 @@ Copy Redis CA certificate:
     - group: root
     - mode: 644
     - makedirs: True
-      - failhard: True
+    - failhard: True
 
 Manage Salt.Box specific Master ID:
   file.managed:
@@ -125,7 +166,7 @@ Update Salt Master config:
     - makedirs: True
     - defaults:
         for_container: False
-    - context: {{ vars }}
+    - context: {{ vars | json }}
     - failhard: True
 
 Manage Salt.Box Bridge config:
