@@ -9,7 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- TODO deployment
+- SaltStack formula in `formula/` for deploying Salt.Box Bridge on an existing
+  Salt Master via `salt-call`. Variables are read from `formula/vars.yaml` and
+  can be overridden via pillar or a custom `vars_file`. The formula checks for
+  conflicting master config options and verifies that `master.d/*.conf` is
+  included before installing. See `formula/README.md` for details.
 
 ### Changed
 
@@ -45,8 +49,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Removed
 
-- TODO adopt_master script, install_master script
+- `adopt_existing_master.py` script (stubbed)
+- `install_master.sh` script (stubbed)
 - Obsolete GPG stuff
+- Some unused config options
 
 ## [0.4.0] - 2026-10-13
 

@@ -1,25 +1,7 @@
 ---
 
-# TODO Update README
-
-# Install Salt.Box Bridge to existing Salt Master and connect to Salt.Box
-#
-# Requirements: Salt Master (supported version). Master must reads standard config
-# directory `/etc/salt/`. The best is clean installed Master with no customizations.
-#
-# Get required CA cert with command in Salt.Box Compose direcory:
-#
-#   sudo ./bin/sb-compose.sh cp redis-salt:/etc/redis/certs/ca.crt ./redis-ca.crt
-#
-# Then put the `redis-ca.crt` to root of current repository.
-#
-# Clear way to apply is to edit `./vars.yaml` file then apply:
-# WARN: Paths containing quotes may break configs
-#
-# sudo salt-call --local \
-#   --config-dir="$(mktemp -d)" --log-level=info --file-root='.' \
-#   state.sls formula
-#
+# Install Salt.Box Bridge to existing Salt Master and connect to Salt.Box.
+# See formula/README.md for requirements, configuration and usage.
 
 # TODO (a.karmanov): Offline install
 # pip wheel . --wheel-dir ./wheels/

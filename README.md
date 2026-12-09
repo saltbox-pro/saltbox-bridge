@@ -23,10 +23,11 @@
   - [Requirements](#requirements-1)
   - [Usage](#usage)
   - [What it does](#what-it-does-1)
+- **[Salt Formula](#salt-formula)**
 - **[Installing Salt Evil Minions](#installing-salt-evil-minions)**
-  - [Requirements](#requirements-2)
-  - [Quick start](#quick-start-1)
-  - [What it does](#what-it-does-2)
+  - [Requirements](#requirements-3)
+  - [Quick start](#quick-start-3)
+  - [What it does](#what-it-does-3)
   - [Interactive prompts](#interactive-prompts-1)
 - **[Development](#development)**
 
@@ -202,6 +203,16 @@ sudo python3 ./bin/adopt_existing_master.py \
 7. Copies the Redis CA certificate and writes `/etc/salt/saltbox` with the
    connection details
 8. Enables and restarts the `salt-master` service
+
+## Salt Formula
+
+The [`formula/`](./formula) directory contains a SaltStack formula for
+installing Salt.Box Bridge on an existing Salt Master and connecting it
+to Salt.Box. Unlike the installer scripts above, the formula is applied
+directly with `salt-call`.
+
+See [`formula/README.md`](./formula/README.md) for full details,
+configuration reference and usage examples.
 
 ## Installing Salt Evil Minions
 

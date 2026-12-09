@@ -1,0 +1,101 @@
+# Salt.Box Bridge Formula
+
+SaltStack formula to install Salt.Box Bridge on an existing Salt Master and
+connect it to Salt.Box.
+
+## Requirements
+
+- Salt Master of a supported version (see the repository `README.md`).
+  The master must read the standard config directory `/etc/salt/`.
+  The best candidate is a cleanly installed master with no customizations
+- Root access on the master host
+- The Salt.Box Redis CA certificate (`redis-ca.crt`), usually obtained from
+  the Salt.Box Compose directory:
+
+  ```bash
+  sudo ./bin/sb-compose.sh cp redis-salt:/etc/redis/certs/ca.crt ./redis-ca.crt
+  ```
+
+  Then place `redis-ca.crt` in the repository root (or set
+  `redis_ca_path` in `vars.yaml`).
+
+## Quick start
+
+1. Copy `vars.yaml` to `vars_cust.yaml` and fill in the required values
+   (see [Configuration](#configuration) below).
+
+> **WARN:** Paths containing quotes may break generated configs.
+
+2. Apply the formula from the repository root:
+
+```bash
+sudo salt-call --local \
+    --config-dir="$(mktemp -d)" --log-level=info --file-root='.' \
+    state.sls formula
+```
+
+`--config-dir` value ensures default config.
+
+## Configuration
+
+The formula reads variables from `formula/vars.yaml` by default. Any value
+can be overridden in via pillar (including `vars_file` path).
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `saltbox_master_id` | *(required)* | Unique Salt.Box master ID |
+| `redis_socket` | `localhost:6379` | Salt.Box Redis socket |
+| `redis_username` | `redis` | Redis username |
+| `redis_password` | *(required)* | Redis password |
+| `redis_ca_path` | `<repo_root>/redis-ca.crt` | Path to Redis CA certificate |
+| `salt_conf_server` | `localhost` | Salt.Box sshfs service host |
+| `salt_conf_port` | `1022` | Salt.Box sshfs service port |
+| `sshfs_server` | `localhost` | sshfs service host |
+| `sshfs_port` | `1022` | sshfs service port |
+
+### Overriding with pillar
+
+Pass any variable via pillar — pillar values take priority over
+`vars.yaml`:
+
+```bash
+sudo salt-call --local \
+  --config-dir="$(mktemp -d)" --log-level=info --file-root='.' \
+  state.sls formula \
+  pillar='{"saltbox_master_id": "my-master", "redis_password": "secret"}'
+```
+
+### Using a custom vars file
+
+Point the formula to a different vars file with the `vars_file` pillar key:
+
+```bash
+sudo salt-call --local \
+  --config-dir="$(mktemp -d)" --log-level=info --file-root='.' \
+  state.sls formula \
+  pillar='{"vars_file": "/path/to/my_vars.yaml"}'
+```
+
+## What it does
+
+1. Checks the Salt version is in the supported range.
+2. Checks that no conflicting options (`engines`, `ext_pillar`, `file_roots`,
+   `module_dir`, `schedule`) are set in `/etc/salt/master` — SaltStack
+   merges maps and lists from `/etc/salt/master.d/`, but overrides
+   `/etc/salt/master` values, so those would be shadowed.
+3. Checks that the master config includes `/etc/salt/master.d/*.conf`.
+4. Installs the Salt.Box Bridge Python package.
+5. Syncs Bridge modules (engines, runners, pillar) and local states into
+   the Salt directories.
+6. Copies the Redis CA certificate to `/etc/salt/ssl/redis-ca.crt`.
+7. Writes `/etc/salt/master.d/saltbox_master_id.conf` with the unique
+   master ID.
+8. Writes `/etc/salt/master.d/zz-saltbox.conf` with the Bridge master
+   settings (the `zz-` prefix ensures it is processed last).
+9. Writes `/etc/salt/saltbox` with the Bridge connection details.
+10. Restarts the `salt-master` service.
+
+## Files
+
+- `init.sls` — the formula state
+- `vars.yaml` — default variables (all values are obligatory)
