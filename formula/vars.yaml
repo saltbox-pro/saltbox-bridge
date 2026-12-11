@@ -7,7 +7,8 @@
 # Salt.Box Redis socket to connect
 # Tune if on remote host
 # WARN: By default Salt.Box Compose does not expose it to remote hosts!
-redis_socket: "localhost:6379"
+redis_host: "localhost"
+redis_port: 6379
 
 # Salt.Box Compose REDIS_SALT_USERNAME var
 # Default value is usual

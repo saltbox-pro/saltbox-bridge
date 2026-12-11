@@ -2,17 +2,18 @@
 {% set for_container = for_container | default(True) -%}
 
 {% if for_container -%}
-    {% set redis_socket = 'redis-salt' -%}
-    {% set redis_ssl_ca_cert = '/etc/redis/certs/ca.crt' -%}
-    {% set salt_conf_server = 'sshfs' -%}
-    {% set salt_conf_port = 1022 -%}
-    {% set salt_conf_custom_sync_on = 'false' -%}
-    {% set sshfs_server = 'sshfs' -%}
-    {% set sshfs_port = 1022 -%}
-    {% set sshfs_sync_on = 'false' -%}
+  {% set redis_host = 'redis-salt' -%}
+  {% set redis_port = 6379 -%}
+  {% set redis_ssl_ca_cert = '/etc/redis/certs/ca.crt' -%}
+  {% set salt_conf_server = 'sshfs' -%}
+  {% set salt_conf_port = 1022 -%}
+  {% set salt_conf_custom_sync_on = 'false' -%}
+  {% set sshfs_server = 'sshfs' -%}
+  {% set sshfs_port = 1022 -%}
+  {% set sshfs_sync_on = 'false' -%}
 {% else -%}
-    {% set salt_conf_custom_sync_on = 'true' -%}
-    {% set sshfs_sync_on = 'true' -%}
+  {% set salt_conf_custom_sync_on = 'true' -%}
+  {% set sshfs_sync_on = 'true' -%}
 {% endif -%}
 
 # Salt.Box Brdige settings
@@ -21,7 +22,8 @@
 {% endif -%}{{ '\n' -}}
 
 # Redis configuration
-redis_host: "{{ redis_socket }}"
+redis_host: "{{ redis_host }}"
+redis_port: {{ redis_port | int }}
 redis_username: "{{ redis_username }}"
 redis_password: "{{ redis_password }}"
 redis_ssl_use: true

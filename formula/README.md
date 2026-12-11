@@ -44,7 +44,8 @@ can be overridden in via pillar (including `vars_file` path).
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `saltbox_master_id` | *(required)* | Unique Salt.Box master ID |
-| `redis_socket` | `localhost:6379` | Salt.Box Redis socket |
+| `redis_host` | `localhost` | Salt.Box Redis hostname / address |
+| `redis_port` | `6379` | Salt.Box Redis port |
 | `redis_username` | `redis` | Redis username |
 | `redis_password` | *(required)* | Redis password |
 | `redis_ca_path` | `<repo_root>/redis-ca.crt` | Path to Redis CA certificate |
