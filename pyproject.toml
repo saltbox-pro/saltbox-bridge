@@ -18,7 +18,7 @@ dependencies = [
   # Dependencies from Salt.Box Team server.
   # - Prefer tag or commit hash over branch to specify version.
   # - Prefer long hash over short hash for pip efficiency.
-  "saltbox-bridge-messages @ git+https://dev.saltbox.pro/saltbox/saltbox-bridge-messages/@784c0a1cddc1e094a462e5c45ae9e674bf97e6fa",
+  "saltbox-bridge-messages @ git+https://dev.saltbox.pro/saltbox/saltbox-bridge-messages/@f5b35ca3032363a578756464bd1ce4cba7b9d746",
 ]
 
 [project.urls]

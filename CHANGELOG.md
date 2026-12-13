@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Report selected running and saved controller settings to Core on request.
+  Notify Core at startup and every five minutes.
 - SaltStack formula in `formula/` for deploying Salt.Box Bridge on an existing
   Salt Master via `salt-call`. Variables are read from `formula/vars.yaml` and
   can be overridden via pillar or a custom `vars_file`. The formula checks for

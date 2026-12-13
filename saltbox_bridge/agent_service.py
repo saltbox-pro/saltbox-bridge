@@ -18,10 +18,11 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 
 import salt.config  # type: ignore[import-untyped]
 from faststream import ContextRepo
+from saltbox_bridge_messages import BridgeMessageBase
 
 from saltbox_bridge.config import SETTINGS, configure_logging
 from saltbox_bridge.event_bus.faststream_redis import get_faststream_app
@@ -34,6 +35,18 @@ from saltbox_bridge.utils.salt_caller import SaltCaller
 from saltbox_bridge.utils.salt_connector import SaltConnector
 
 logger = logging.getLogger(__name__)
+CONFIGURATION_CHECK_INTERVAL = 300
+
+
+async def notify_configuration_ready(connector: CoreConnector) -> None:
+    while True:
+        try:
+            await connector.send_messagee(
+                message=BridgeMessageBase(master=connector.master_id), message_tag='configuration_ready'
+            )
+        except Exception:
+            logger.warning('Configuration notification failed, will retry')
+        await asyncio.sleep(CONFIGURATION_CHECK_INTERVAL)
 
 
 async def _async_start(salt_opts: dict | None) -> None:
@@ -46,6 +59,11 @@ async def _async_start(salt_opts: dict | None) -> None:
     salt_caller = SaltCaller(core_connector)
 
     await core_connector.wait_success_connection()
+    ready = asyncio.Event()
+
+    async def notify_when_ready() -> None:
+        await ready.wait()
+        await notify_configuration_ready(core_connector)
 
     @asynccontextmanager
     async def lifespan(context: ContextRepo) -> AsyncIterator:
@@ -60,9 +78,13 @@ async def _async_start(salt_opts: dict | None) -> None:
         context.set_global('core_connector', core_connector)
         context.set_global('salt_caller', salt_caller)
 
+        notifier = asyncio.create_task(notify_when_ready())
         try:
             yield
         finally:
+            notifier.cancel()
+            with suppress(asyncio.CancelledError):
+                await notifier
             del salt_connector
             del redis_client
 
@@ -75,6 +97,7 @@ async def _async_start(salt_opts: dict | None) -> None:
         middlewares=[MastersAuthMiddleware],
     )
 
+    app.after_startup(ready.set)
     await salt_caller.sync_saltbox()
     await app.run(sleep_time=SETTINGS.faststream_app_sleep_time)
 

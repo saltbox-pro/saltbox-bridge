@@ -12,15 +12,16 @@ from pydantic_settings import BaseSettings, PydanticBaseSettingsSource, Settings
 from saltbox_bridge.utils.ssh import ensure_ssh_key
 from saltbox_bridge.utils.types import SslCertReqs
 
+BRIDGE_LOG_LEVEL = os.getenv('SALTBOX_BRIDGE_LOG_LEVEL', 'INFO').upper()
+
 
 def configure_logging(format: str) -> None:
-    log_level = os.getenv('SALTBOX_BRIDGE_LOG_LEVEL', 'INFO').upper()
     formatter = logging.Formatter(format)
     handler = logging.StreamHandler(sys.stdout)
     handler.setFormatter(formatter)
     root_logger = logging.getLogger()
     root_logger.propagate = False
-    root_logger.setLevel(log_level)
+    root_logger.setLevel(BRIDGE_LOG_LEVEL)
     root_logger.handlers.clear()
     root_logger.addHandler(handler)
 

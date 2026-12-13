@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Annotated
 
@@ -16,8 +17,10 @@ from saltbox_bridge_messages import (
     CoreTestBurstJobsRequest,
     CoreTestBurstRequest,
 )
+from saltbox_bridge_messages.configuration import BridgeConfigurationResponse
 
 from saltbox_bridge.config import SETTINGS
+from saltbox_bridge.configuration import collect_configuration
 from saltbox_bridge.event_bus.middlewares import MastersAuthMiddleware
 from saltbox_bridge.utils.core_connector import CoreConnector
 from saltbox_bridge.utils.salt_bus import FakeJobNewEventGenerator
@@ -30,6 +33,18 @@ Message = Annotated[RedisMessage, Context()]
 logger = logging.getLogger(__name__)
 router = RedisRouter(middlewares=[MastersAuthMiddleware])
 router_not_auth = RedisRouter()
+
+
+@router.subscriber('configuration')
+async def configuration(
+    message: CoreEmptyMessage,
+    salt_master: str = Context(),
+    salt_opts: dict = Context(),  # noqa: B008
+) -> BridgeConfigurationResponse:
+    if message.master != salt_master:
+        msg = 'Wrong controller for configuration request'
+        raise ValueError(msg)
+    return await asyncio.to_thread(collect_configuration, salt_master, salt_opts)
 
 
 @router.subscriber('sync_saltbox')
