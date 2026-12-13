@@ -18,9 +18,11 @@ from saltbox_bridge_messages import (
     CoreTestBurstRequest,
 )
 from saltbox_bridge_messages.configuration import BridgeConfigurationResponse
+from saltbox_bridge_messages.configuration_command import ConfigurationCommand, ConfigurationReceipt
 
 from saltbox_bridge.config import SETTINGS
 from saltbox_bridge.configuration import collect_configuration
+from saltbox_bridge.configuration_control import handle
 from saltbox_bridge.event_bus.middlewares import MastersAuthMiddleware
 from saltbox_bridge.utils.core_connector import CoreConnector
 from saltbox_bridge.utils.salt_bus import FakeJobNewEventGenerator
@@ -33,6 +35,15 @@ Message = Annotated[RedisMessage, Context()]
 logger = logging.getLogger(__name__)
 router = RedisRouter(middlewares=[MastersAuthMiddleware])
 router_not_auth = RedisRouter()
+
+
+@router.subscriber('configuration_command')
+async def configure_master(
+    message: ConfigurationCommand,
+    salt_master: str = Context(),
+    salt_opts: dict = Context(),  # noqa: B008
+) -> ConfigurationReceipt | None:
+    return await asyncio.to_thread(handle, message, salt_master, salt_opts)
 
 
 @router.subscriber('configuration')

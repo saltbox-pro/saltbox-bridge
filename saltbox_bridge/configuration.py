@@ -17,6 +17,7 @@ from saltbox_bridge_messages.configuration import (
 )
 
 from saltbox_bridge import __version__
+from saltbox_bridge.managed import bridge_overrides
 
 
 def _read_yaml(path: Path) -> dict[str, Any]:
@@ -87,11 +88,13 @@ def select_values(opts: dict[str, Any], settings: object, log_level: str | None 
 
 
 def collect_configuration(master: str, opts: dict[str, Any]) -> BridgeConfigurationResponse:
-    from saltbox_bridge.config import BRIDGE_LOG_LEVEL, SETTINGS, Settings
+    from saltbox_bridge.config import BRIDGE_LOG_LEVEL, SETTINGS, load_settings
 
     try:
         running = select_values(opts, SETTINGS, BRIDGE_LOG_LEVEL)
-        saved = select_values(read_saved_salt(Path(opts['conf_file'])), Settings())
+        saved = select_values(
+            read_saved_salt(Path(opts['conf_file'])), load_settings(), bridge_overrides().get('log_level')
+        )
         configuration = ControllerConfiguration(
             salt_version=salt.version.__version__, bridge_version=__version__, running=running, saved=saved
         )

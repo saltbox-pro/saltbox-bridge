@@ -16,7 +16,7 @@ def settings(monkeypatch):
     def load():
         return SimpleNamespace(**{'redis_password': 'private-marker', 'expire': None, 'sshfs_sync_on': False})
 
-    config = SimpleNamespace(SETTINGS=load(), Settings=load, BRIDGE_LOG_LEVEL='INFO')
+    config = SimpleNamespace(SETTINGS=load(), load_settings=load, BRIDGE_LOG_LEVEL='INFO')
     monkeypatch.setitem(sys.modules, 'saltbox_bridge.config', config)
     return config
 

@@ -69,6 +69,11 @@ jinja_render.py 'REDIS_USERNAME REDIS_PASSWORD' \
 migrate_keypair '/etc/salt/pki/master'
 
 echo "${0} args to eval: ${*}"
+if [ -f /etc/salt/saltbox-configuration.key ] && [ "$1" = /usr/local/bin/salt-master ]; then
+  # Published ports must be changed in Compose before changing the listeners.
+  export SALTBOX_CONFIGURATION_CONTAINER=1
+  exec /opt/salt/bin/python3 -m saltbox_bridge.master_supervisor "$@"
+fi
 exec "$@"
 
 # vi: shiftwidth=2

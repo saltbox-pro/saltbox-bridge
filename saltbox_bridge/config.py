@@ -9,10 +9,11 @@ from pathlib import Path
 from pydantic import DirectoryPath, model_validator
 from pydantic_settings import BaseSettings, PydanticBaseSettingsSource, SettingsConfigDict, YamlConfigSettingsSource
 
+from saltbox_bridge.managed import bridge_overrides
 from saltbox_bridge.utils.ssh import ensure_ssh_key
 from saltbox_bridge.utils.types import SslCertReqs
 
-BRIDGE_LOG_LEVEL = os.getenv('SALTBOX_BRIDGE_LOG_LEVEL', 'INFO').upper()
+BRIDGE_LOG_LEVEL = str(bridge_overrides().get('log_level', os.getenv('SALTBOX_BRIDGE_LOG_LEVEL', 'INFO'))).upper()
 
 
 def configure_logging(format: str) -> None:
@@ -88,7 +89,7 @@ class Settings(BaseSettings):
         dotenv_settings: PydanticBaseSettingsSource,
         file_secret_settings: PydanticBaseSettingsSource,
     ) -> tuple[PydanticBaseSettingsSource, ...]:
-        return (YamlConfigSettingsSource(settings_cls),)
+        return (init_settings, YamlConfigSettingsSource(settings_cls))
 
     @model_validator(mode='after')
     def check_sshfs_server(self) -> Settings:
@@ -112,7 +113,13 @@ class Settings(BaseSettings):
         )
 
 
-SETTINGS = Settings()
+def load_settings() -> Settings:
+    overrides = bridge_overrides()
+    overrides.pop('log_level', None)
+    return Settings(**overrides)
+
+
+SETTINGS = load_settings()
 
 
 class Hierarhy:
