@@ -25,11 +25,10 @@ from faststream import ContextRepo
 from saltbox_bridge_messages import BridgeMessageBase
 
 from saltbox_bridge.config import SETTINGS, configure_logging
-from saltbox_bridge.configuration_control import validate_startup
+from saltbox_bridge.configuration_control import confirm_restart
 from saltbox_bridge.event_bus.faststream_redis import get_faststream_app
 from saltbox_bridge.event_bus.middlewares import MastersAuthMiddleware
 from saltbox_bridge.event_bus.router import build_router
-from saltbox_bridge.managed import ROOT, report_engine_started, report_started
 from saltbox_bridge.redis import get_redis_client
 from saltbox_bridge.utils.compat import get_saltbox_master_id
 from saltbox_bridge.utils.core_connector import CoreConnector
@@ -47,7 +46,7 @@ async def notify_configuration_ready(connector: CoreConnector) -> None:
                 message=BridgeMessageBase(master=connector.master_id), message_tag='configuration_ready'
             )
         except Exception:
-            logger.warning('Configuration notification failed, will retry')
+            logger.exception('Configuration notification failed for %s, will retry', connector.master_id)
         await asyncio.sleep(CONFIGURATION_CHECK_INTERVAL)
 
 
@@ -60,22 +59,12 @@ async def _async_start(salt_opts: dict | None) -> None:
     core_connector = CoreConnector(master_id=salt_master)
     salt_caller = SaltCaller(core_connector)
 
-    # Local engine startup is independent of Redis and Core availability.
-    if not validate_startup(salt_master, salt_opts):
-        return
-    report_engine_started()
     await core_connector.wait_success_connection()
     ready = asyncio.Event()
 
     async def notify_when_ready() -> None:
         await ready.wait()
-        report_started()
-        # The supervisor persists the outcome before removing the restart request.
-        # Let Core's first status request see that outcome even without an open UI.
-        for _ in range(30):
-            if not (ROOT / 'restart').exists() and not (ROOT / 'awaiting_ready').exists():
-                break
-            await asyncio.sleep(0.1)
+        await asyncio.to_thread(confirm_restart)
         await notify_configuration_ready(core_connector)
 
     @asynccontextmanager

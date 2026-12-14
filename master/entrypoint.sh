@@ -69,10 +69,25 @@ jinja_render.py 'REDIS_USERNAME REDIS_PASSWORD' \
 migrate_keypair '/etc/salt/pki/master'
 
 echo "${0} args to eval: ${*}"
-if [ -f /etc/salt/saltbox-configuration.key ] && [ "$1" = /usr/local/bin/salt-master ]; then
-  # Published ports must be changed in Compose before changing the listeners.
+if [ "$#" -gt 0 ] && [ "$1" = /usr/local/bin/salt-master ]; then
   export SALTBOX_CONFIGURATION_CONTAINER=1
-  exec /opt/salt/bin/python3 -m saltbox_bridge.master_supervisor "$@"
+  config_dir=/var/lib/saltbox-bridge/configuration
+  mkdir -p "$config_dir" /etc/salt/saltbox.d
+  for component in salt bridge; do
+    case "$component" in
+      salt) target=/etc/salt/master.d/zzz-saltbox-managed.conf ;;
+      bridge) target=/etc/salt/saltbox.d/zzz-saltbox-managed.conf ;;
+    esac
+    file="$config_dir/$component.conf"
+    if [ ! -e "$file" ]; then
+      (umask 077; printf '%s\n' '{}' > "$file")
+    fi
+    if [ -L "$target" ]; then
+      [ "$(readlink "$target")" = "$file" ] || error "Unexpected managed link: $target"
+    else
+      ln -s "$file" "$target"
+    fi
+  done
 fi
 exec "$@"
 

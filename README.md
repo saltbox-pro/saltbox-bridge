@@ -285,11 +285,3 @@ During the run you will be asked to:
 ```bash
 uv sync
 ```
-
-## Managing Salt Master settings
-
-Access is read-only by default. Writes require compatible Core, Bridge and Bridge Messages builds, one dedicated key per controller and a supervised master. Provision a random 32-byte binary key through a secure channel. Restrict its permissions to the service at `/etc/salt/saltbox-configuration.key`. Mount a copy at `/run/saltbox-configuration/<ID>.key` in both Core processes. Keep all keys outside Git.
-
-For Docker, use the Salt.Box Compose overlay `compose-configuration.yaml`. For an external installation, verify the Salt onedir Python path, service executable, existing startup flags and the availability of `saltbox_bridge.master_supervisor`. The [sample systemd drop-in](master/saltbox-configuration.conf) assumes a foreground process. Test it separately before installing it under `salt-master.service.d/` and schedule a restart. The formula does not enable writes automatically.
-
-Persist `/var/lib/saltbox-bridge/configuration`. The symlink `/etc/salt/master.d/zzz-saltbox-managed.conf` points to the selected generation. On startup failure the supervisor tries the last working generation once. Loss of connectivity alone does not trigger rollback. Verify that saved and running values match in the settings tab. Before removing supervision, transfer required settings into the local configuration and check include precedence.

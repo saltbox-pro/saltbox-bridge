@@ -1,23 +1,34 @@
 from __future__ import annotations
 
+import logging
 import os
+import signal
+import subprocess
 import time
 from contextlib import suppress
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
-from saltbox_bridge_messages.additional_options import decode_value, value_kind
-from saltbox_bridge_messages.configuration import MAX_LOOP_INTERVAL, ConfigurationValues, ControllerConfiguration
-from saltbox_bridge_messages.configuration_command import (
-    ConfigurationCommand,
-    ConfigurationReceipt,
+from saltbox_bridge_messages import (
+    MAX_LOOP_INTERVAL,
+    BridgeConfigurationCommandResponse,
+    ConfigurationValues,
+    ControllerConfiguration,
+    CoreConfigurationCommandRequest,
     Result,
+    decode_value,
     fingerprint,
+    value_kind,
 )
 
+from saltbox_bridge import managed
 from saltbox_bridge.additional_options import managed_options, option_catalog
 from saltbox_bridge.configuration import collect_configuration
-from saltbox_bridge.managed import KEY, ROOT, activate, create_generation, locked, read, write
+from saltbox_bridge.managed import locked, read, write
+
+logger = logging.getLogger(__name__)
+BOOT_ID = uuid4().hex
 
 
 def snapshot(master: str, opts: dict) -> ControllerConfiguration:
@@ -96,133 +107,106 @@ def apply_custom(current: dict[str, Any], changes: dict[str, str | None]) -> Non
         current[name] = item
 
 
-def stage(root: Path, cmd: ConfigurationCommand, opts: dict) -> str:
-    # Keep old fractional values readable, but never write a new fractional interval.
+def stage(cmd: CoreConfigurationCommandRequest, opts: dict[str, Any]) -> None:
     if 'loop_interval' in cmd.changes.salt:
         interval = cmd.changes.salt['loop_interval']
         if type(interval) is not int or not 1 <= interval <= MAX_LOOP_INTERVAL:
             raise ValueError
-    current = (root / 'current').readlink().name
-    custom = managed_options(root)
+    custom = managed_options(managed.SALT_FILE)
     values = ConfigurationValues.model_validate(
         {
-            'salt': {k: v for k, v in read(root / current / 'salt.conf').items() if k not in custom},
-            'bridge': read(root / current / 'bridge.json'),
+            'salt': {k: v for k, v in managed.overrides(managed.SALT_FILE).items() if k not in custom},
+            'bridge': managed.bridge_overrides(),
         }
     ).model_dump()
     for section, items in cmd.changes.model_dump(exclude={'custom'}).items():
         values[section].update(items)
-    check_deployment(ConfigurationValues.model_validate(values), opts)
-    if cmd.changes.custom:
-        apply_custom(custom, cmd.changes.custom)
+    apply_custom(custom, cmd.changes.custom)
     values['salt'].update(custom)
-    generation = cmd.operation_id.hex
-    create_generation(root, generation, values)
-    activate(root, generation)
-    try:
-        candidate = snapshot(cmd.master, opts)
-        if not matches(candidate.saved, cmd.changes):
+    files = {}
+    if cmd.changes.salt or cmd.changes.custom:
+        files[managed.SALT_FILE] = values['salt']
+    if cmd.changes.bridge:
+        files[managed.BRIDGE_FILE] = values['bridge']
+    with managed.update_files(files):
+        saved = snapshot(cmd.master, opts).saved
+        check_deployment(saved, opts)
+        if not matches(saved, cmd.changes):
             raise ValueError
-    except Exception:
-        activate(root, current)
-        raise
-    return generation
 
 
-def validate_startup(master: str, opts: dict) -> bool:
-    boot = os.getenv('SALTBOX_CONFIGURATION_BOOT')
-    if not boot or (ROOT / 'current').readlink().name == read(ROOT / 'good', 'initial'):
-        return True
-    try:
-        candidate = snapshot(master, opts)
-        custom = managed_options(ROOT)
-        overrides = ConfigurationValues.model_validate(
-            {
-                'salt': {k: v for k, v in read(ROOT / 'current' / 'salt.conf').items() if k not in custom},
-                'bridge': read(ROOT / 'current' / 'bridge.json'),
-                'custom': candidate.saved.custom,
-            }
-        )
-        if not matches(candidate.saved, overrides):
-            raise ValueError
-        # Salt inherits a null file log level from the console log level.
-        if (
-            'log_level_logfile' in overrides.salt
-            and overrides.salt['log_level_logfile'] is None
-            and candidate.running.salt.get('log_level_logfile') == candidate.saved.salt.get('log_level')
-        ):
-            del overrides.salt['log_level_logfile']
-        if matches(candidate.running, overrides):
-            return True
-    except (ValueError, OSError):
-        pass
-    write(ROOT / 'invalid', boot)
-    return False
+def confirm_restart() -> None:
+    """Only a newly connected engine may acknowledge a pending restart."""
+    root = managed.ROOT
+    if not (root / 'restart').exists():
+        return
+    with locked(root):
+        request = read(root / 'restart')
+        if request and request['boot'] != BOOT_ID:
+            write(root / request['operation'], 'applied')
+            (root / 'restart').unlink()
 
 
-def check_revision(cmd: ConfigurationCommand, opts: dict) -> bool:
-    try:
-        current = snapshot(cmd.master, opts)
-    except ValueError:
-        # A separate signed recovery request is only valid while the snapshot is unreadable.
-        if cmd.action != 'rollback' or cmd.expected != 'recover-unreadable':
-            raise
-    else:
-        if fingerprint(current) != cmd.expected:
-            return False
-        if cmd.action == 'apply':
-            check_deployment(current.saved, opts)
-    return True
+def restart_master(operation: str) -> None:
+    root = managed.ROOT
+    with locked(root):
+        if read(root / 'restart') != {'operation': operation, 'boot': BOOT_ID}:
+            return
+        try:
+            if os.getenv('SALTBOX_CONFIGURATION_CONTAINER'):
+                os.kill(1, signal.SIGTERM)
+            else:
+                subprocess.run(
+                    ['/usr/bin/systemctl', '--no-block', 'restart', 'salt-master.service'],
+                    check=True,
+                    timeout=10,
+                )
+        except (OSError, subprocess.SubprocessError):
+            logger.exception('Could not restart salt-master for %s', operation)
+            write(root / operation, 'failed')
+            (root / 'restart').unlink(missing_ok=True)
 
 
-def execute(root: Path, cmd: ConfigurationCommand, opts: dict) -> Result:
+def execute(root: Path, cmd: CoreConfigurationCommandRequest, opts: dict[str, Any]) -> Result:
     operation = 'op' + cmd.operation_id.hex
-    receipt = root / operation
-    existing = read(receipt)
-    if existing == 'unknown' and read(root / 'awaiting_ready') == {
-        'boot': os.getenv('SALTBOX_CONFIGURATION_BOOT'),
-        'operation': operation,
-    }:
-        # Redis can deliver a status poll before the supervisor observes full readiness.
-        return 'restarting'
-    if existing is not None or cmd.action == 'status':
-        return existing or 'unknown'
+    receipt = read(root / operation)
+    if receipt is not None or cmd.action == 'status':
+        return receipt or 'unknown'
     if (root / 'restart').exists():
         return 'blocked'
-    if not check_revision(cmd, opts):
+    current = snapshot(cmd.master, opts)
+    if fingerprint(current) != cmd.expected:
         return 'conflict'
-    generation = (root / 'current').readlink().name
-    if cmd.action == 'rollback':
-        good = read(root / 'good', 'initial')
-        generation = good if generation != good else read(root / 'previous')
-        if not generation:
-            return 'blocked'
-        activate(root, generation)
-    elif cmd.action != 'apply':
-        generation = stage(root, cmd, opts)
-    if cmd.action in {'apply', 'save_apply', 'rollback'}:
-        write(root / 'restart', {'operation': operation, 'generation': generation})
+    if cmd.action == 'apply':
+        check_deployment(current.saved, opts)
+    else:
+        stage(cmd, opts)
+    if cmd.action in {'apply', 'save_apply'}:
+        write(root / 'restart', {'operation': operation, 'boot': BOOT_ID})
         return 'restarting'
     return 'saved'
 
 
-def handle(cmd: ConfigurationCommand, master: str, opts: dict[str, Any]) -> ConfigurationReceipt | None:
-    if cmd.master != master or abs(time.time() - cmd.issued) > 60 or not KEY.is_file():
+def handle(
+    cmd: CoreConfigurationCommandRequest, master: str, opts: dict[str, Any]
+) -> BridgeConfigurationCommandResponse | None:
+    if cmd.master != master or abs(time.time() - cmd.issued) > 60:
         return None
-    key = KEY.read_bytes()
-    if not cmd.verified(key) or not os.getenv('SALTBOX_CONFIGURATION_BOOT'):
-        return None
-    receipt = ConfigurationReceipt(master=master, operation_id=cmd.operation_id, nonce=cmd.nonce, result='failed')
-    with locked(ROOT):
+    receipt = BridgeConfigurationCommandResponse(
+        master=master, operation_id=cmd.operation_id, nonce=cmd.nonce, result='failed'
+    )
+    root = managed.ROOT
+    with locked(root):
         try:
-            receipt.result = execute(ROOT, cmd, opts)
-        except (ValueError, OSError):
-            receipt.result = 'invalid'
+            receipt.result = execute(root, cmd, opts)
+        except (ValueError, OSError) as exc:
+            logger.warning(
+                'Configuration write rejected for %s, operation %s (%s)', master, cmd.operation_id, type(exc).__name__
+            )
+            receipt.result = 'invalid' if isinstance(exc, ValueError) else 'failed'
         else:
-            # A failed read during recovery must not overwrite the restart receipt.
             with suppress(ValueError, OSError):
                 receipt.snapshot = snapshot(master, opts)
         if cmd.action != 'status':
-            write(ROOT / ('op' + cmd.operation_id.hex), receipt.result)
-    receipt.sign(key)
+            write(root / ('op' + cmd.operation_id.hex), receipt.result)
     return receipt

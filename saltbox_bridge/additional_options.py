@@ -8,10 +8,9 @@ from pathlib import Path
 from typing import Any
 
 import salt.config  # type: ignore[import-untyped]
-from saltbox_bridge_messages.additional_options import encode_value, public_name, value_kind
-from saltbox_bridge_messages.configuration import OptionHint, SaltOptions
+from saltbox_bridge_messages import OptionHint, SaltOptions, encode_value, public_name, value_kind
 
-from saltbox_bridge.managed import read
+from saltbox_bridge.managed import overrides
 
 _TYPES = {
     str: 'string',
@@ -43,15 +42,15 @@ def option_catalog() -> dict[str, OptionHint]:
     return catalog
 
 
-def managed_options(root: Path) -> dict[str, Any]:
-    values = read(root / 'current' / 'salt.conf', {})
+def managed_options(path: Path) -> dict[str, Any]:
+    values = overrides(path)
     return {name: v for name, v in values.items() if name not in SaltOptions.__annotations__}
 
 
 @lru_cache(maxsize=1)
-def startup_options(root: Path) -> dict[str, Any]:
+def startup_options(path: Path) -> dict[str, Any]:
     # The first snapshot precedes any writes by this Bridge process.
-    return managed_options(root)
+    return managed_options(path)
 
 
 def tracked_values(managed: dict[str, Any], effective: dict[str, Any]) -> dict[str, str | None]:

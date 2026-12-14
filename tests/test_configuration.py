@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 import salt.config
-from saltbox_bridge_messages.configuration import BridgeConfigurationResponse
+from saltbox_bridge_messages import BridgeConfigurationResponse
 
 from saltbox_bridge.configuration import collect_configuration, read_saved_salt, select_values
 
@@ -106,8 +106,8 @@ def test_additional_override_save_load_and_remove(tmp_path, monkeypatch, setting
     from time import time
     from uuid import uuid4
 
-    from saltbox_bridge_messages.configuration import ConfigurationValues
-    from saltbox_bridge_messages.configuration_command import ConfigurationCommand, fingerprint
+    from saltbox_bridge_messages import ConfigurationValues
+    from saltbox_bridge_messages import CoreConfigurationCommandRequest, fingerprint
 
     from saltbox_bridge import configuration, configuration_control, managed
     from saltbox_bridge.additional_options import startup_options
@@ -117,17 +117,14 @@ def test_additional_override_save_load_and_remove(tmp_path, monkeypatch, setting
     main.write_text('id: test-master\nstate_output_diff: false\n')
     includes = tmp_path / 'master.d'
     includes.mkdir()
-    managed.provision(root, includes / 'zzz.conf')
-    monkeypatch.setattr(configuration, 'ROOT', root)
+    root.mkdir()
+    monkeypatch.setattr(managed, 'SALT_FILE', includes / 'zzz.conf')
+    monkeypatch.setattr(managed, 'BRIDGE_FILE', tmp_path / 'bridge.conf')
     monkeypatch.setattr(managed, 'ROOT', root)
     opts = salt.config.master_config(str(main), exit_on_config_errors=True)
 
-    key = tmp_path / 'key'
-    key.write_bytes(bytes(32))
-    monkeypatch.setattr(managed, 'KEY', key)
-
     def send(changes, expected=None):
-        command = ConfigurationCommand(
+        command = CoreConfigurationCommandRequest(
             master='test',
             operation_id=uuid4(),
             nonce=uuid4(),
@@ -148,7 +145,7 @@ def test_additional_override_save_load_and_remove(tmp_path, monkeypatch, setting
     assert updated.source_revision != original.source_revision
     assert 'private-marker' not in updated.model_dump_json()
     assert send({'state_output_diff': 'false'}, fingerprint(original)) == 'conflict'
-    assert not managed.read(root / 'current' / 'salt.conf')
+    assert not managed.overrides(managed.SALT_FILE)
     external.write_text('state_output_diff: false\n')
     assert send(data) == 'saved'
     pending = configuration_control.snapshot('test', opts)
@@ -157,7 +154,7 @@ def test_additional_override_save_load_and_remove(tmp_path, monkeypatch, setting
     opts = salt.config.master_config(str(main), exit_on_config_errors=True)
     assert configuration_control.snapshot('test', opts).running.custom == data
     assert send({'test_unset': None}) == 'saved'
-    assert 'test_unset' not in managed.read(root / 'current' / 'salt.conf')
+    assert 'test_unset' not in managed.overrides(managed.SALT_FILE)
     assert send({'state_output_diff': None, 'test_extension': None}) == 'saved'
     assert configuration_control.snapshot('test', opts).running.custom == data
     startup_options.cache_clear()

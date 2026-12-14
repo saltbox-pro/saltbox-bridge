@@ -9,20 +9,21 @@ from faststream.redis import RedisRouter
 from faststream.redis.message import RedisMessage
 from redis.asyncio import Redis
 from saltbox_bridge_messages import (
+    BridgeConfigurationCommandResponse,
+    BridgeConfigurationResponse,
     BridgeSyncDoneMessage,
     BridgeTestBurstLoadMessage,
     BridgeTestBurstResponse,
     BurstJobsTestReportSchema,
+    CoreConfigurationCommandRequest,
     CoreEmptyMessage,
     CoreTestBurstJobsRequest,
     CoreTestBurstRequest,
 )
-from saltbox_bridge_messages.configuration import BridgeConfigurationResponse
-from saltbox_bridge_messages.configuration_command import ConfigurationCommand, ConfigurationReceipt
 
 from saltbox_bridge.config import SETTINGS
 from saltbox_bridge.configuration import collect_configuration
-from saltbox_bridge.configuration_control import handle
+from saltbox_bridge.configuration_control import handle, restart_master
 from saltbox_bridge.event_bus.middlewares import MastersAuthMiddleware
 from saltbox_bridge.utils.core_connector import CoreConnector
 from saltbox_bridge.utils.salt_bus import FakeJobNewEventGenerator
@@ -39,11 +40,16 @@ router_not_auth = RedisRouter()
 
 @router.subscriber('configuration_command')
 async def configure_master(
-    message: ConfigurationCommand,
+    message: CoreConfigurationCommandRequest,
     salt_master: str = Context(),
     salt_opts: dict = Context(),  # noqa: B008
-) -> ConfigurationReceipt | None:
-    return await asyncio.to_thread(handle, message, salt_master, salt_opts)
+) -> BridgeConfigurationCommandResponse | None:
+    reply = await asyncio.to_thread(handle, message, salt_master, salt_opts)
+    if reply and reply.result == 'restarting' and message.action != 'status':
+        # Return the FastStream receipt before terminating the engine.
+        loop = asyncio.get_running_loop()
+        loop.call_later(1, loop.run_in_executor, None, restart_master, 'op' + message.operation_id.hex)
+    return reply
 
 
 @router.subscriber('configuration')
