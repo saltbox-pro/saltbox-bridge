@@ -7,6 +7,7 @@ import signal
 import subprocess
 import sys
 import time
+from collections.abc import Callable
 from pathlib import Path
 from types import FrameType
 from uuid import uuid4
@@ -66,6 +67,35 @@ def stop_child(child: subprocess.Popen[bytes]) -> None:
         child.wait()
 
 
+def monitor_child(
+    child: subprocess.Popen[bytes],
+    root: Path,
+    boot: str,
+    generation: str,
+    request: dict[str, str] | None,
+    stopping: Callable[[], bool],
+) -> tuple[bool, bool]:
+    started = False
+    restart_requested = False
+    deadline = time.monotonic() + START_TIMEOUT if request else None
+    while child.poll() is None and not stopping():
+        if not started and read(root / 'invalid') == boot:
+            break
+        if not started and read(root / 'ready') == boot:
+            confirm_start(root, generation, request)
+            started = True
+        if not started and request and deadline is not None and time.monotonic() >= deadline:
+            if not check_local_start(root, boot, request):
+                break
+            deadline = None
+        if started and (root / 'restart').exists():
+            restart_requested = True
+            time.sleep(1)  # let the signed response reach Core before stopping the worker
+            break
+        time.sleep(0.25)
+    return started, restart_requested
+
+
 def supervise(command: list[str], root: Path) -> int:
     stopping = False
 
@@ -81,26 +111,12 @@ def supervise(command: list[str], root: Path) -> int:
         request = read(root / 'restart')
         env = dict(os.environ, SALTBOX_CONFIGURATION_BOOT=boot)
         child = subprocess.Popen(command, env=env, start_new_session=True)  # noqa: S603
-        started = False
-        restart_requested = False
-        deadline = time.monotonic() + START_TIMEOUT if request else None
-        while child.poll() is None and not stopping:
-            if not started and read(root / 'ready') == boot:
-                confirm_start(root, generation, request)
-                started = True
-            if not started and request and deadline is not None and time.monotonic() >= deadline:
-                if not check_local_start(root, boot, request):
-                    break
-                deadline = None
-            if started and (root / 'restart').exists():
-                restart_requested = True
-                time.sleep(1)  # let the signed response reach Core before stopping the worker
-                break
-            time.sleep(0.25)
+        started, restart_requested = monitor_child(child, root, boot, generation, request, lambda: stopping)
         if child.poll() is None:
             stop_child(child)
-        if not stopping and not restart_requested and (started or not rollback(root, generation, request)):
-            return child.returncode or 1
+        if stopping or restart_requested or (not started and rollback(root, generation, request)):
+            continue
+        return child.returncode or 1
     return 0
 
 

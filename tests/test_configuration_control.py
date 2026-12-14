@@ -92,13 +92,14 @@ def test_container_ports(lab, monkeypatch):
     assert (root / 'current').readlink() == Path('initial')
 
 
-def test_failed_child_recovers_once(lab, monkeypatch):
+@pytest.mark.parametrize('bad_snapshot', [False, True])
+def test_failed_child_recovers_once(lab, monkeypatch, bad_snapshot):
     root, _, _ = lab
     create_generation(root, 'broken', {'salt': {}, 'bridge': {}})
     activate(root, 'broken')
     write(root / 'restart', {'generation': 'broken', 'operation': 'optest'})
     script = root / 'child.py'
-    script.write_text("""
+    script.write_text(f"""
 import os,json,time
 from pathlib import Path
 root=Path(__file__).parent
@@ -106,6 +107,9 @@ generation=(root/'current').readlink().name
 with (root/'attempts').open('a') as log:
     log.write(generation+' ')
 if generation=='broken':
+    if {bad_snapshot}:
+        (root/'invalid').write_text(json.dumps(os.environ['SALTBOX_CONFIGURATION_BOOT']))
+        time.sleep(2)
     raise SystemExit(1)
 (root/'ready').write_text(json.dumps(os.environ['SALTBOX_CONFIGURATION_BOOT']))
 time.sleep(1)
@@ -236,7 +240,52 @@ def test_status_during_delayed_redis_reconnect(lab):
     cmd.action = 'status'
     cmd.changes = ConfigurationValues(salt={}, bridge={})
     cmd.sign(key)
-    # A signed "unknown" after 65 seconds would make Core report a permanent failure.
     assert control.handle(cmd, 'test', {}).result == 'restarting'
     supervisor.confirm_start(root, 'initial', request)
     assert control.handle(cmd, 'test', {}).result == 'applied'
+
+
+@pytest.mark.parametrize('pools', ['{}', '{"pool":{"worker_count":1}}'])
+def test_invalid_worker_pools_never_activated(lab, pools):
+    root, cmd, key = lab
+    cmd.action = 'save_apply'
+    cmd.changes.custom = {'worker_pools': pools}
+    cmd.sign(key)
+    assert control.handle(cmd, 'test', {}).result == 'invalid'
+    assert (root / 'current').readlink().name == 'initial'
+    assert not (root / 'restart').exists()
+    assert not (root / cmd.operation_id.hex).exists()
+
+
+def test_candidate_must_match_before_promotion(lab):
+    root, cmd, _ = lab
+    assert control.handle(cmd, 'test', {}).result == 'saved'
+    assert not control.validate_startup('test', {})
+    assert read(root / 'invalid') == 'test'
+    assert read(root / 'good', 'initial') == 'initial'
+
+
+def test_recovery_requires_signed_rollback_and_unreadable_snapshot(lab, monkeypatch):
+    root, cmd, key = lab
+    assert control.handle(cmd, 'test', {}).result == 'saved'
+    cmd.changes = ConfigurationValues(salt={}, bridge={})
+    cmd.action = 'rollback'
+    cmd.operation_id = uuid4()
+    cmd.expected = 'recover-unreadable'
+    cmd.sign(key)
+    assert control.handle(cmd, 'test', {}).result == 'conflict'
+
+    def broken(*_args):
+        raise ValueError
+
+    monkeypatch.setattr(control, 'snapshot', broken)
+    cmd.operation_id = uuid4()
+    cmd.expected = 'stale'
+    cmd.sign(key)
+    assert control.handle(cmd, 'test', {}).result == 'invalid'
+    cmd.operation_id = uuid4()
+    cmd.expected = 'recover-unreadable'
+    cmd.sign(key)
+    result = control.handle(cmd, 'test', {})
+    assert result.result == 'restarting' and result.snapshot is None
+    assert read(root / 'restart')['generation'] == 'initial'

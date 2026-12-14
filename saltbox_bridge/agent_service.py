@@ -25,6 +25,7 @@ from faststream import ContextRepo
 from saltbox_bridge_messages import BridgeMessageBase
 
 from saltbox_bridge.config import SETTINGS, configure_logging
+from saltbox_bridge.configuration_control import validate_startup
 from saltbox_bridge.event_bus.faststream_redis import get_faststream_app
 from saltbox_bridge.event_bus.middlewares import MastersAuthMiddleware
 from saltbox_bridge.event_bus.router import build_router
@@ -60,6 +61,8 @@ async def _async_start(salt_opts: dict | None) -> None:
     salt_caller = SaltCaller(core_connector)
 
     # Local engine startup is independent of Redis and Core availability.
+    if not validate_startup(salt_master, salt_opts):
+        return
     report_engine_started()
     await core_connector.wait_success_connection()
     ready = asyncio.Event()

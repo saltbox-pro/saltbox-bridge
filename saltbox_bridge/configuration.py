@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hmac
 from glob import glob
 from pathlib import Path
 from typing import Any
@@ -16,14 +17,20 @@ from saltbox_bridge_messages.configuration import (
     SaltOptions,
 )
 
-from saltbox_bridge import __version__
-from saltbox_bridge.managed import bridge_overrides
+from saltbox_bridge import __version__, managed
+from saltbox_bridge.additional_options import managed_options, option_catalog, startup_options, tracked_values
+from saltbox_bridge.managed import ROOT, bridge_overrides
 
 
-def _read_yaml(path: Path) -> dict[str, Any]:
+def _read_yaml(path: Path, source: hmac.HMAC | None) -> dict[str, Any]:
     # Salt's normal loader can rename broken schedules and log raw YAML.
-    with path.open(encoding='utf-8') as stream:
-        values = salt.utils.yaml.safe_load(stream)
+    content = path.read_bytes()
+    if source is not None:
+        # Bind the revision to exactly the files parsed, including unlisted overrides.
+        for part in (str(path).encode(), content):
+            source.update(len(part).to_bytes(8, 'big'))
+            source.update(part)
+    values = salt.utils.yaml.safe_load(content.decode('utf-8'))
     if values is None:
         return {}
     if not isinstance(values, dict):
@@ -32,7 +39,9 @@ def _read_yaml(path: Path) -> dict[str, Any]:
     return values
 
 
-def _includes(parent: Path, patterns: Any, stack: set[Path], *, optional: bool = False) -> dict[str, Any]:
+def _includes(
+    parent: Path, patterns: Any, stack: set[Path], source: hmac.HMAC | None, *, optional: bool = False
+) -> dict[str, Any]:
     result: dict[str, Any] = {}
     if isinstance(patterns, str):
         patterns = [patterns]
@@ -49,23 +58,25 @@ def _includes(parent: Path, patterns: Any, stack: set[Path], *, optional: bool =
             if resolved in stack:
                 msg = 'Recursive include'
                 raise ValueError(msg)
-            values = _read_yaml(path)
+            values = _read_yaml(path, source)
             result.update(values)
             if values.get('include'):
-                result.update(_includes(path.parent, values['include'], stack | {resolved}))
+                result.update(_includes(path.parent, values['include'], stack | {resolved}, source))
     return result
 
 
-def read_saved_salt(path: Path) -> dict[str, Any]:
-    # Only scalar settings are collected. Explicit includes win over master.d.
+def read_saved_salt(path: Path, source: hmac.HMAC | None = None) -> dict[str, Any]:
+    # Explicit includes win over master.d.
     defaults = salt.config.DEFAULT_MASTER_OPTS
     has_main = path.is_file()
-    main = _read_yaml(path) if has_main else {}
+    main = _read_yaml(path, source) if has_main else {}
     stack = {path.resolve()}
-    implicit = _includes(path.parent, main.get('default_include', defaults['default_include']), stack, optional=True)
+    implicit = _includes(
+        path.parent, main.get('default_include', defaults['default_include']), stack, source, optional=True
+    )
     if not has_main and not implicit:
         raise FileNotFoundError
-    explicit = _includes(path.parent, main.get('include', []), stack)
+    explicit = _includes(path.parent, main.get('include', []), stack, source)
     values = {**defaults, **main, **implicit, **explicit}
     # Match the scalar normalization in Salt 3008.5 apply_master_config.
     for key in ('auto_accept', 'open_mode'):
@@ -75,7 +86,9 @@ def read_saved_salt(path: Path) -> dict[str, Any]:
     return values
 
 
-def select_values(opts: dict[str, Any], settings: object, log_level: str | None = None) -> ConfigurationValues:
+def select_values(
+    opts: dict[str, Any], settings: object, log_level: str | None = None, custom: dict[str, str | None] | None = None
+) -> ConfigurationValues:
     salt_values = {key: opts[key] for key in SaltOptions.__annotations__ if key in opts}
     bridge_values = {
         key: getattr(settings, key)
@@ -84,19 +97,31 @@ def select_values(opts: dict[str, Any], settings: object, log_level: str | None 
     }
     if log_level is not None:
         bridge_values['log_level'] = log_level
-    return ConfigurationValues.model_validate({'salt': salt_values, 'bridge': bridge_values})
+    return ConfigurationValues.model_validate({'salt': salt_values, 'bridge': bridge_values, 'custom': custom or {}})
 
 
 def collect_configuration(master: str, opts: dict[str, Any]) -> BridgeConfigurationResponse:
     from saltbox_bridge.config import BRIDGE_LOG_LEVEL, SETTINGS, load_settings
 
     try:
-        running = select_values(opts, SETTINGS, BRIDGE_LOG_LEVEL)
+        source = None
+        if managed.KEY.is_file():
+            source = hmac.new(managed.KEY.read_bytes(), b'saltbox.configuration.source.v1', 'sha256')
+        effective = read_saved_salt(Path(opts['conf_file']), source)
+        running = select_values(opts, SETTINGS, BRIDGE_LOG_LEVEL, tracked_values(startup_options(ROOT), opts))
         saved = select_values(
-            read_saved_salt(Path(opts['conf_file'])), load_settings(), bridge_overrides().get('log_level')
+            effective,
+            load_settings(),
+            bridge_overrides().get('log_level'),
+            tracked_values(managed_options(ROOT), effective),
         )
         configuration = ControllerConfiguration(
-            salt_version=salt.version.__version__, bridge_version=__version__, running=running, saved=saved
+            source_revision=source.hexdigest() if source else None,
+            catalog=option_catalog(),
+            salt_version=salt.version.__version__,
+            bridge_version=__version__,
+            running=running,
+            saved=saved,
         )
         return BridgeConfigurationResponse(master=master, schema_version=1, configuration=configuration)
     except ValidationError:
