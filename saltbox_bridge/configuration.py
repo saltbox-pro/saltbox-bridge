@@ -128,7 +128,7 @@ def snapshot(opts: dict, sources: Sources) -> ControllerConfiguration:
         opts,
         config.SETTINGS,
         config.SETTINGS.log_level,
-        tracked_values(startup_options(managed.SALT_FILE, opts.get('pidfile', '')), opts),
+        tracked_values(startup_options(managed.SALT_FILE, opts.get('pidfile', '')), opts, running=True),
     )
     saved, _ = saved_values(effective, sources.files.get(managed.SALT_FILE, {}))
     if not sources.unchanged():

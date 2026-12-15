@@ -81,10 +81,15 @@ def contains(actual: Any, owned: Any) -> bool:
     return type(actual) is type(owned) and actual == owned
 
 
-def tracked_values(managed: dict[str, Any], effective: dict[str, Any]) -> dict[str, str | None]:
+def tracked_values(
+    managed: dict[str, Any], effective: dict[str, Any], *, running: bool = False
+) -> dict[str, str | None]:
     result: dict[str, str | None] = {}
     for name, value in managed.items():
         if name not in effective or not contains(normalized(name, effective[name]), normalized(name, value)):
+            # Keep ignored legacy overrides visible on disk for removal. Never export another file's value.
+            if running and name in {'environment', 'saltenv'} and 'environment' in effective:
+                continue
             raise ValueError
         # The effective map may also include private data from another file.
         result[name] = encode_value(value)

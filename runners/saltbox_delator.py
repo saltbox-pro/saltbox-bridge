@@ -5,7 +5,7 @@ FastMS engines.saltbox_delator related functions
 from __future__ import annotations
 
 import logging
-from datetime import datetime, timedelta, timezone
+from time import time
 
 from redis import ConnectionError
 from salt.exceptions import CommandExecutionError  # type: ignore
@@ -32,7 +32,7 @@ def cleanup_expired_jobs() -> int:
         return 0
 
     redis_client = get_sync_redis_client()
-    expiration_time = (datetime.now(tz=timezone.utc) - timedelta(seconds=config.SETTINGS.expire)).timestamp()
+    expiration_time = time() - config.SETTINGS.expire
     try:
         LOGGER.info('Running expired job records cleanup')
         deleted_jobs_num = redis_client.zremrangebyscore('jobs', min=0.0, max=expiration_time)

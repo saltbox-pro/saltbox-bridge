@@ -67,10 +67,61 @@ def test_invalid_interval_rejected_before_write(lab, key, interval):
     assert not managed.SALT_FILE.exists()
 
 
+def test_zero_delator_timeout_cannot_be_set(lab):
+    lab.command.changes.bridge['delator_wait_time'] = 0
+    assert lab.send().result == 'invalid'
+    assert not managed.SALT_FILE.exists()
+
+
 def test_external_change_wins(lab):
     managed.SALT_FILE.write_text('loop_interval: 90')
     assert lab.send().result == 'conflict'
     assert managed.read_yaml(managed.SALT_FILE) == {'loop_interval': 90}
+
+
+@pytest.mark.parametrize('changes', [{'environment': '"dev"'}, {'saltenv': '"base"', 'environment': '"dev"'}])
+def test_legacy_environment_cannot_be_added(lab, changes):
+    lab.command.changes.custom = changes
+    assert lab.send().result == 'invalid'
+    assert not managed.SALT_FILE.exists()
+
+
+def test_saltenv_respects_external_environment(lab):
+    lab.main.write_text('environment: dev\n')
+    lab.command.expected = fingerprint(snapshot(lab.opts, Sources()))
+    lab.command.changes.custom = {'saltenv': 'null'}
+    assert lab.send().result == 'invalid'
+    assert not managed.SALT_FILE.exists()
+    lab.command.operation_id = uuid4()
+    lab.command.changes.custom = {'saltenv': '"base"'}
+    assert lab.send().result == 'saved'
+    loaded = salt.config.master_config(str(lab.main), exit_on_config_errors=True)
+    assert loaded['environment'] == loaded['saltenv'] == 'base'
+
+
+def test_ignored_legacy_override_can_be_removed(lab):
+    from saltbox_bridge.additional_options import startup_options
+
+    managed.SALT_FILE.write_text('saltenv: base\nenvironment: dev\n')
+    startup_options.cache_clear()
+    lab.opts = salt.config.master_config(str(lab.main), exit_on_config_errors=True)
+    current = snapshot(lab.opts, Sources())
+    assert current.saved.custom['environment'] == '"dev"'
+    assert 'environment' not in current.running.custom
+    lab.command.expected = fingerprint(current)
+    assert lab.send().result == 'saved'
+    for action in ('apply', 'save_apply'):
+        lab.command.operation_id = uuid4()
+        lab.command.action = action
+        lab.command.changes = ConfigurationValues(salt={} if action == 'apply' else {'loop_interval': 45}, bridge={})
+        lab.command.expected = fingerprint(snapshot(lab.opts, Sources()))
+        assert lab.send().result == 'invalid'
+    lab.command.action = 'save'
+    lab.command.operation_id = uuid4()
+    lab.command.expected = fingerprint(snapshot(lab.opts, Sources()))
+    lab.command.changes.custom = {'environment': None}
+    assert lab.send().result == 'saved'
+    assert 'environment' not in managed.read_yaml(managed.SALT_FILE)
 
 
 def test_external_change_during_preflight_wins(lab, monkeypatch):
@@ -203,15 +254,40 @@ def test_disk_failure_does_not_schedule_restart(lab, monkeypatch):
     assert not isinstance(reply, control.RestartReceipt)
 
 
-def test_failed_receipt_does_not_block_next_operation(lab, monkeypatch):
-    lab.command.action = 'save_apply'
+@pytest.mark.parametrize('action', ['save', 'save_apply'])
+@pytest.mark.parametrize(('module', 'function'), [(managed, 'save'), (managed, 'instance'), (control, 'snapshot')])
+def test_redelivery_after_transient_error_does_not_execute_again(lab, monkeypatch, action, module, function):
+    lab.command.action = action
     with monkeypatch.context() as patch:
 
         def fail(*args):
             raise OSError
 
-        patch.setattr(control, 'write', fail)
+        patch.setattr(module, function, fail)
         assert lab.send().result == 'failed'
+    lab.command.nonce = uuid4()
+    duplicate = lab.send()
+    assert duplicate.result == 'failed'
+    assert not isinstance(duplicate, control.RestartReceipt)
+    assert not managed.SALT_FILE.exists()
+    lab.command.operation_id = uuid4()
+    assert lab.send().result == ('saved' if action == 'save' else 'restarting')
+
+
+@pytest.mark.parametrize('operation', ['read', 'write'])
+def test_unavailable_receipt_is_unknown_and_does_not_restart(lab, monkeypatch, operation):
+    lab.command.action = 'save_apply'
+    with monkeypatch.context() as patch:
+
+        def fail(*args, **kwargs):
+            raise OSError
+
+        patch.setattr(control, operation, fail)
+        assert lab.send().result == 'unknown'
+        assert not managed.SALT_FILE.exists()
+    lab.command.action = 'status'
+    assert lab.send().result == 'unknown'
+    lab.command.action = 'save_apply'
     lab.command.expected = fingerprint(snapshot(lab.opts, Sources()))
     lab.command.operation_id = uuid4()
     assert lab.send().result == 'restarting'

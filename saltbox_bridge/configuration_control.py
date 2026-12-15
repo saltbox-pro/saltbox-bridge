@@ -20,6 +20,7 @@ from saltbox_bridge_messages import (
     Result,
     decode_value,
     fingerprint,
+    public_name,
     value_kind,
 )
 
@@ -119,6 +120,7 @@ def proposed(owned: dict, changes: ConfigurationValues) -> dict:
         type(interval) is not int
         or not 1 <= interval <= MAX_LOOP_INTERVAL
         or changes.salt.get('maintenance_interval', 1) < 1
+        or changes.bridge.get('delator_wait_time', 1) < 1
     ):
         raise ValueError
     values = {**owned, **changes.salt}
@@ -132,6 +134,8 @@ def proposed(owned: dict, changes: ConfigurationValues) -> dict:
                 raise ValueError
             del values[name]
             continue
+        if not public_name(name):
+            raise ValueError
         item = decode_value(encoded)
         hint = option_catalog().get(name)
         if (hint and value_kind(item) not in hint.kinds) or (name == 'worker_pools' and not item):
@@ -145,18 +149,16 @@ def prepare(
 ) -> tuple[dict, ConfigurationValues]:
     candidate = proposed(sources.files.get(managed.SALT_FILE, {}), cmd.changes)
     effective = sources.effective(Path(opts['conf_file']), candidate)
+    if 'environment' in effective and (cmd.action != 'save' or cmd.changes.custom.keys() & {'environment', 'saltenv'}):
+        # Salt 3008 derives the legacy alias from saltenv, or saltenv from the alias.
+        active = effective['saltenv'] if effective['saltenv'] is not None else effective['environment']
+        if any(candidate[key] != active for key in ('environment', 'saltenv') if key in candidate):
+            raise ValueError
     pools = get_worker_pools_config(effective)
     if pools is not None:
         validate_worker_pools_config({**effective, 'worker_pools': pools})
     saved, settings = saved_values(effective, candidate)
-    expected = current.saved.model_copy(deep=True)
-    expected.salt.update(cmd.changes.salt)
-    expected.bridge.update(cmd.changes.bridge)
-    for name, value in cmd.changes.custom.items():
-        if value is None:
-            expected.custom.pop(name, None)
-        else:
-            expected.custom[name] = value
+    expected = current.saved.with_changes(cmd.changes)
     if saved != expected:
         # A partial mapping in master.d can also shadow unrelated settings from master.
         raise ValueError
@@ -216,10 +218,13 @@ def execute(
     current = reply.snapshot = snapshot(opts, sources)
     # Persist only authorized overrides for this master instance. A new Agent may
     # otherwise mistake a pending deletion on disk for an applied change.
-    if current.running.custom or current.saved.custom or cmd.changes.custom:
-        record['active_custom'] = current.running.custom
+    record['instance'] = managed.instance(opts['pidfile'])
+    record['active_custom'] = current.running.custom
     if fingerprint(current) != cmd.expected:
         return 'conflict'
+    # Reserve the UUID under the lock before any side effects. An interrupted write
+    # must leave a terminal receipt, never permission to repeat or restart.
+    write(managed.ROOT / 'current', {**record, 'result': 'failed'})
     candidate, expected = prepare(cmd, opts, current, sources)
     reply.snapshot = None
     if cmd.action == 'apply':
@@ -233,6 +238,24 @@ def execute(
         if updated.saved != expected:
             return 'conflict'
     return 'saved' if cmd.action == 'save' else 'restarting'
+
+
+def new_receipt(cmd: CoreConfigurationCommandRequest, current: dict, now: float) -> dict[str, Any]:
+    # Core owns the journal. Keep only results of commands still eligible for redelivery.
+    recent = dict(current.get('recent', {}))
+    if current:
+        recent[current['operation']] = (current.get('issued', now), current['result'])
+    record: dict[str, Any] = {
+        'operation': cmd.operation_id.hex,
+        'issued': cmd.issued,
+        'recent': {key: pair for key, pair in recent.items() if pair[0] >= now - COMMAND_WINDOW},
+    }
+    if 'active_custom' in current:
+        record['instance'] = current['instance']
+        record['active_custom'] = current['active_custom']
+    if cmd.action in {'apply', 'save_apply'}:
+        record['deadline'] = now + RESTART_TIMEOUT
+    return record
 
 
 def handle(
@@ -256,27 +279,22 @@ def handle(
                 reply.result = previous
                 reply.snapshot = snapshot(opts, Sources())
                 return reply
-            # Core owns the journal. Keep only results of commands still eligible for redelivery.
-            recent = current.get('recent', {})
-            if current:
-                recent[current['operation']] = (current.get('issued', now), current['result'])
-            record: dict[str, Any] = {
-                'operation': cmd.operation_id.hex,
-                'issued': cmd.issued,
-                'instance': managed.instance(opts['pidfile']),
-                'recent': {key: pair for key, pair in recent.items() if pair[0] >= now - COMMAND_WINDOW},
-            }
+            record = new_receipt(cmd, current, now)
             try:
-                if cmd.action in {'apply', 'save_apply'}:
-                    record['deadline'] = time.time() + RESTART_TIMEOUT
                 reply.result = execute(cmd, opts, reply, record)
             except ValueError:
                 reply.result = 'invalid'
+            except Exception as exc:
+                logger.warning('Configuration operation %s failed (%s)', cmd.operation_id, type(exc).__name__)
+                reply.result = 'failed'
+                reply.snapshot = None
+            # Even a failed first read must consume the UUID and preserve the active overrides.
             write(root / 'current', {**record, 'result': reply.result})
             if reply.result == 'restarting':
                 return RestartReceipt.model_validate(reply.model_dump())
     except Exception as exc:
-        logger.warning('Configuration operation %s failed (%s)', cmd.operation_id, type(exc).__name__)
-        reply.result = 'failed'
+        # A terminal result is only reliable once its receipt is durable.
+        logger.warning('Configuration receipt %s unavailable (%s)', cmd.operation_id, type(exc).__name__)
+        reply.result = 'unknown'
         reply.snapshot = None
     return reply

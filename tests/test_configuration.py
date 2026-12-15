@@ -171,6 +171,15 @@ def test_additional_override_save_load_and_remove(tmp_path, monkeypatch, setting
     assert 'test_unset' not in managed.overrides(managed.SALT_FILE)
     assert send({'state_output_diff': None, 'test_extension': None}) == 'saved'
     assert snapshot(opts, Sources()).running.custom == data
+    # A rejected command must preserve the overrides active before the deletion.
+    expected = fingerprint(snapshot(opts, Sources()))
+    with monkeypatch.context() as patch:
+
+        def invalid_snapshot(*args):
+            raise ValueError
+
+        patch.setattr(configuration_control, 'snapshot', invalid_snapshot)
+        assert send({'other_option': 'true'}, expected) == 'invalid'
     startup_options.cache_clear()
     # A pending deletion must survive an engine restart as well.
     assert snapshot(opts, Sources()).running.custom == data
@@ -188,3 +197,22 @@ def test_additional_external_value_is_never_exported():
     with pytest.raises(ValueError) as error:
         tracked_values({'test_option': True}, {'test_option': 'private-marker'})
     assert 'private-marker' not in str(error.value)
+
+
+@pytest.mark.parametrize('expire', [None, 0, 100_000_000_000])
+def test_job_cleanup_handles_supported_expiration(settings, monkeypatch, expire):
+    from unittest.mock import Mock
+
+    from runners import saltbox_delator
+
+    settings.SETTINGS.expire = expire
+    redis = Mock()
+    redis.zremrangebyscore.return_value = 1
+    monkeypatch.setattr(saltbox_delator, 'get_sync_redis_client', lambda: redis)
+    deleted = saltbox_delator.cleanup_expired_jobs()
+    if expire is None:
+        assert deleted == 0
+        redis.zremrangebyscore.assert_not_called()
+    else:
+        assert deleted == 1
+        assert (redis.zremrangebyscore.call_args.kwargs['max'] < 0) == bool(expire)
