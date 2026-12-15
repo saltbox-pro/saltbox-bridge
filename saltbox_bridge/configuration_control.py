@@ -2,14 +2,15 @@ from __future__ import annotations
 
 import logging
 import os
+import shlex
 import signal
 import subprocess
 import time
-from contextlib import suppress
 from pathlib import Path
-from typing import Any
-from uuid import uuid4
+from typing import Any, cast
 
+import redis
+from salt.config.worker_pools import get_worker_pools_config, validate_worker_pools_config  # type: ignore[import-untyped]
 from saltbox_bridge_messages import (
     MAX_LOOP_INTERVAL,
     BridgeConfigurationCommandResponse,
@@ -22,137 +23,162 @@ from saltbox_bridge_messages import (
     value_kind,
 )
 
-from saltbox_bridge import managed
-from saltbox_bridge.additional_options import managed_options, option_catalog
-from saltbox_bridge.configuration import collect_configuration
+from saltbox_bridge import config, managed
+from saltbox_bridge.additional_options import option_catalog
+from saltbox_bridge.configuration import Sources, saved_values, snapshot
 from saltbox_bridge.managed import locked, read, write
 
 logger = logging.getLogger(__name__)
-BOOT_ID = uuid4().hex
+RESTART_TIMEOUT = 180
+COMMAND_WINDOW = 60
 
 
-def snapshot(master: str, opts: dict) -> ControllerConfiguration:
-    data = collect_configuration(master, opts).configuration
-    if data is None:
-        raise ValueError
-    return data
+class RestartReceipt(BridgeConfigurationCommandResponse):
+    """Only the handler that reserved the restart returns this local marker."""
 
 
-def matches(values: ConfigurationValues, changes: ConfigurationValues) -> bool:
-    if any(values.custom.get(key) != value for key, value in changes.custom.items()):
-        return False
-    data = values.model_dump()
-    return all(
-        key in data[group] and data[group][key] == value
-        for group, items in changes.model_dump(exclude={'custom'}).items()
-        for key, value in items.items()
-    )
-
-
-def check_deployment(values: ConfigurationValues, opts: dict) -> None:
-    if os.getenv('SALTBOX_CONFIGURATION_CONTAINER') and any(
-        name in values.salt and values.salt[name] != opts.get(name) for name in ('publish_port', 'ret_port')
-    ):
-        raise ValueError
-    if not {'redis_ssl_use', 'redis_ssl_cert_reqs'}.intersection(values.bridge):
-        return
-    from redis import Redis
-    from redis.exceptions import AuthenticationError, NoPermissionError, RedisError
-
-    from saltbox_bridge.config import SETTINGS
-
-    tls = values.bridge.get('redis_ssl_use', SETTINGS.redis_ssl_use)
-    # Never transmit credentials to test a transport change. A TLS downgrade
-    # requires the administrator to reconfigure the connection locally first.
-    if not tls:
-        if SETTINGS.redis_ssl_use:
+def check_redis(settings: config.Settings) -> None:
+    if not settings.redis_ssl_use:
+        if config.SETTINGS.redis_ssl_use:
             raise ValueError
         return
     try:
-        with Redis(
-            host=SETTINGS.redis_host,
-            port=SETTINGS.redis_port,
+        # Never transmit credentials to test a transport change.
+        with redis.Redis(
+            host=settings.redis_host,
+            port=settings.redis_port,
             ssl=True,
-            ssl_cert_reqs=values.bridge.get('redis_ssl_cert_reqs', SETTINGS.redis_ssl_cert_reqs),
-            ssl_ca_certs=SETTINGS.redis_ssl_ca_certs,
+            ssl_cert_reqs=settings.redis_ssl_cert_reqs,
+            ssl_ca_certs=settings.redis_ssl_ca_certs,
             socket_connect_timeout=1,
             socket_timeout=1,
         ) as probe:
             probe.ping()
-    except (AuthenticationError, NoPermissionError):
-        # A Redis ACL response to anonymous PING confirms the TLS connection.
+    except (redis.AuthenticationError, redis.exceptions.NoPermissionError):
         return
-    except (OSError, RedisError) as exc:
+    except (OSError, redis.RedisError) as exc:
         raise ValueError from exc
 
 
-def apply_custom(current: dict[str, Any], changes: dict[str, str | None]) -> None:
-    catalog = option_catalog()
-    for name, encoded in changes.items():
-        if encoded is None:
-            if name not in current:
+def check_sync(pillar: dict[str, Any], name: str, source: str) -> None:
+    host = pillar[f'{name}_server']
+    if not host:
+        raise ValueError
+    # OpenSSH consults both files, but adds new host keys only to the first one.
+    ssh = shlex.join(
+        [
+            'ssh',
+            '-F',
+            '/dev/null',
+            '-oBatchMode=yes',
+            '-oStrictHostKeyChecking=accept-new',
+            f'-oUserKnownHostsFile=/dev/null "{pillar["ssh_dir"]}/known_hosts"',
+            '-oIdentitiesOnly=yes',
+            f'-oIdentityFile="{pillar[name + "_privkey"]}"',
+            '-p',
+            str(pillar[f'{name}_port']),
+        ]
+    )
+    remote = f'{pillar[name + "_user"]}@{host}:{pillar[source + "_source"]}'
+    try:
+        subprocess.run(  # noqa: S603 - fixed executable, endpoints from the installation
+            ['/usr/bin/rsync', '--list-only', '-e', ssh, '--', remote],
+            check=True,
+            timeout=1.5,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise ValueError from exc
+
+
+def check_deployment(
+    values: ConfigurationValues, current: ControllerConfiguration, action: str, settings: config.Settings
+) -> None:
+    if os.getenv('SALTBOX_CONFIGURATION_CONTAINER') and any(
+        name in values.salt and values.salt[name] != current.running.salt.get(name)
+        for name in ('publish_port', 'ret_port')
+    ):
+        raise ValueError
+    before = current.saved.bridge if action == 'save' else current.running.bridge
+    after = values.bridge
+    if any(after.get(key) != before.get(key) for key in ('redis_ssl_use', 'redis_ssl_cert_reqs')):
+        check_redis(settings)
+    for name, source in (('sshfs', 'sshfs'), ('salt_conf', 'salt_conf_custom')):
+        option = f'{source}_sync_on'
+        if after.get(option) and not before.get(option):
+            if os.getenv('SALTBOX_SHARED_STORAGE') == '1':
                 raise ValueError
-            del current[name]
+            check_sync(settings.sync_pillar(), name, source)
+
+
+def proposed(owned: dict, changes: ConfigurationValues) -> dict:
+    interval = changes.salt.get('loop_interval', 1)
+    if (
+        type(interval) is not int
+        or not 1 <= interval <= MAX_LOOP_INTERVAL
+        or changes.salt.get('maintenance_interval', 1) < 1
+    ):
+        raise ValueError
+    values = {**owned, **changes.salt}
+    if changes.bridge:
+        values[managed.BRIDGE_SECTION] = {**managed.bridge_options(owned), **changes.bridge}
+    for name, encoded in changes.custom.items():
+        if name == managed.BRIDGE_SECTION:
+            raise ValueError
+        if encoded is None:
+            if name not in owned:
+                raise ValueError
+            del values[name]
             continue
         item = decode_value(encoded)
-        if name in catalog and value_kind(item) not in catalog[name].kinds:
+        hint = option_catalog().get(name)
+        if (hint and value_kind(item) not in hint.kinds) or (name == 'worker_pools' and not item):
             raise ValueError
-        if name == 'worker_pools':
-            # Empty pools are silently replaced by Salt on startup.
-            from salt.config.worker_pools import validate_worker_pools_config  # type: ignore[import-untyped]
-
-            if not item:
-                raise ValueError
-            validate_worker_pools_config({'worker_pools': item})
-        current[name] = item
+        values[name] = item
+    return values
 
 
-def stage(cmd: CoreConfigurationCommandRequest, opts: dict[str, Any]) -> None:
-    if 'loop_interval' in cmd.changes.salt:
-        interval = cmd.changes.salt['loop_interval']
-        if type(interval) is not int or not 1 <= interval <= MAX_LOOP_INTERVAL:
-            raise ValueError
-    custom = managed_options(managed.SALT_FILE)
-    values = ConfigurationValues.model_validate(
-        {
-            'salt': {k: v for k, v in managed.overrides(managed.SALT_FILE).items() if k not in custom},
-            'bridge': managed.bridge_overrides(),
-        }
-    ).model_dump()
-    for section, items in cmd.changes.model_dump(exclude={'custom'}).items():
-        values[section].update(items)
-    apply_custom(custom, cmd.changes.custom)
-    values['salt'].update(custom)
-    files = {}
-    if cmd.changes.salt or cmd.changes.custom:
-        files[managed.SALT_FILE] = values['salt']
-    if cmd.changes.bridge:
-        files[managed.BRIDGE_FILE] = values['bridge']
-    with managed.update_files(files):
-        saved = snapshot(cmd.master, opts).saved
-        check_deployment(saved, opts)
-        if not matches(saved, cmd.changes):
-            raise ValueError
+def prepare(
+    cmd: CoreConfigurationCommandRequest, opts: dict, current: ControllerConfiguration, sources: Sources
+) -> tuple[dict, ConfigurationValues]:
+    candidate = proposed(sources.files.get(managed.SALT_FILE, {}), cmd.changes)
+    effective = sources.effective(Path(opts['conf_file']), candidate)
+    pools = get_worker_pools_config(effective)
+    if pools is not None:
+        validate_worker_pools_config({**effective, 'worker_pools': pools})
+    saved, settings = saved_values(effective, candidate)
+    expected = current.saved.model_copy(deep=True)
+    expected.salt.update(cmd.changes.salt)
+    expected.bridge.update(cmd.changes.bridge)
+    for name, value in cmd.changes.custom.items():
+        if value is None:
+            expected.custom.pop(name, None)
+        else:
+            expected.custom[name] = value
+    if saved != expected:
+        # A partial mapping in master.d can also shadow unrelated settings from master.
+        raise ValueError
+    check_deployment(saved, current, cmd.action, settings)
+    return candidate, saved
 
 
-def confirm_restart() -> None:
-    """Only a newly connected engine may acknowledge a pending restart."""
-    root = managed.ROOT
-    if not (root / 'restart').exists():
-        return
-    with locked(root):
-        request = read(root / 'restart')
-        if request and request['boot'] != BOOT_ID:
-            write(root / request['operation'], 'applied')
-            (root / 'restart').unlink()
-
-
-def restart_master(operation: str) -> None:
+def restart_master(operation: str, *, published: bool) -> None:
     root = managed.ROOT
     with locked(root):
-        if read(root / 'restart') != {'operation': operation, 'boot': BOOT_ID}:
+        path = root / 'current'
+        record = read(path)
+        if not record or record['operation'] != operation or record['result'] != 'restarting' or record.get('sent'):
+            return
+        if time.time() >= record['deadline']:
+            write(path, {**record, 'result': 'unknown'})
+            return
+        if not published:
+            write(path, {**record, 'result': 'failed'})
             return
         try:
+            write(path, {**record, 'sent': True})
             if os.getenv('SALTBOX_CONFIGURATION_CONTAINER'):
                 os.kill(1, signal.SIGTERM)
             else:
@@ -163,50 +189,94 @@ def restart_master(operation: str) -> None:
                 )
         except (OSError, subprocess.SubprocessError):
             logger.exception('Could not restart salt-master for %s', operation)
-            write(root / operation, 'failed')
-            (root / 'restart').unlink(missing_ok=True)
+            write(path, {**record, 'result': 'failed'})
 
 
-def execute(root: Path, cmd: CoreConfigurationCommandRequest, opts: dict[str, Any]) -> Result:
-    operation = 'op' + cmd.operation_id.hex
-    receipt = read(root / operation)
-    if receipt is not None or cmd.action == 'status':
-        return receipt or 'unknown'
-    if (root / 'restart').exists():
-        return 'blocked'
-    current = snapshot(cmd.master, opts)
+def prior_result(record: dict, cmd: CoreConfigurationCommandRequest, opts: dict) -> Result | None:
+    operation = cmd.operation_id.hex
+    if operation in record.get('recent', {}):
+        return cast(Result, record['recent'][operation][1])
+    if record.get('result') == 'restarting':
+        if time.time() >= record['deadline']:
+            record['result'] = 'unknown'
+        elif record.get('sent') and managed.instance(opts['pidfile']) != record['instance']:
+            record['result'] = 'applied'
+        else:
+            return 'restarting' if record['operation'] == operation else 'blocked'
+        write(managed.ROOT / 'current', record)
+    if record.get('operation') == operation:
+        return cast(Result, record['result'])
+    return 'unknown' if cmd.action == 'status' else None
+
+
+def execute(
+    cmd: CoreConfigurationCommandRequest, opts: dict, reply: BridgeConfigurationCommandResponse, record: dict
+) -> Result:
+    sources = Sources()
+    current = reply.snapshot = snapshot(opts, sources)
+    # Persist only authorized overrides for this master instance. A new Agent may
+    # otherwise mistake a pending deletion on disk for an applied change.
+    if current.running.custom or current.saved.custom or cmd.changes.custom:
+        record['active_custom'] = current.running.custom
     if fingerprint(current) != cmd.expected:
         return 'conflict'
+    candidate, expected = prepare(cmd, opts, current, sources)
+    reply.snapshot = None
     if cmd.action == 'apply':
-        check_deployment(current.saved, opts)
+        if not sources.unchanged():
+            return 'conflict'
+        reply.snapshot = current
     else:
-        stage(cmd, opts)
-    if cmd.action in {'apply', 'save_apply'}:
-        write(root / 'restart', {'operation': operation, 'boot': BOOT_ID})
-        return 'restarting'
-    return 'saved'
+        if not managed.save(opts, candidate, sources.unchanged):
+            return 'conflict'
+        updated = reply.snapshot = snapshot(opts, Sources())
+        if updated.saved != expected:
+            return 'conflict'
+    return 'saved' if cmd.action == 'save' else 'restarting'
 
 
 def handle(
     cmd: CoreConfigurationCommandRequest, master: str, opts: dict[str, Any]
 ) -> BridgeConfigurationCommandResponse | None:
-    if cmd.master != master or abs(time.time() - cmd.issued) > 60:
+    if cmd.master != master:
         return None
-    receipt = BridgeConfigurationCommandResponse(
+    reply = BridgeConfigurationCommandResponse(
         master=master, operation_id=cmd.operation_id, nonce=cmd.nonce, result='failed'
     )
     root = managed.ROOT
-    with locked(root):
-        try:
-            receipt.result = execute(root, cmd, opts)
-        except (ValueError, OSError) as exc:
-            logger.warning(
-                'Configuration write rejected for %s, operation %s (%s)', master, cmd.operation_id, type(exc).__name__
-            )
-            receipt.result = 'invalid' if isinstance(exc, ValueError) else 'failed'
-        else:
-            with suppress(ValueError, OSError):
-                receipt.snapshot = snapshot(master, opts)
-        if cmd.action != 'status':
-            write(root / ('op' + cmd.operation_id.hex), receipt.result)
-    return receipt
+    try:
+        with locked(root):
+            # A queued delivery can expire while waiting for the previous operation.
+            now = time.time()
+            if abs(now - cmd.issued) > COMMAND_WINDOW:
+                return None
+            current = read(root / 'current', {})
+            previous = prior_result(current, cmd, opts)
+            if previous:
+                reply.result = previous
+                reply.snapshot = snapshot(opts, Sources())
+                return reply
+            # Core owns the journal. Keep only results of commands still eligible for redelivery.
+            recent = current.get('recent', {})
+            if current:
+                recent[current['operation']] = (current.get('issued', now), current['result'])
+            record: dict[str, Any] = {
+                'operation': cmd.operation_id.hex,
+                'issued': cmd.issued,
+                'instance': managed.instance(opts['pidfile']),
+                'recent': {key: pair for key, pair in recent.items() if pair[0] >= now - COMMAND_WINDOW},
+            }
+            try:
+                if cmd.action in {'apply', 'save_apply'}:
+                    record['deadline'] = time.time() + RESTART_TIMEOUT
+                reply.result = execute(cmd, opts, reply, record)
+            except ValueError:
+                reply.result = 'invalid'
+            write(root / 'current', {**record, 'result': reply.result})
+            if reply.result == 'restarting':
+                return RestartReceipt.model_validate(reply.model_dump())
+    except Exception as exc:
+        logger.warning('Configuration operation %s failed (%s)', cmd.operation_id, type(exc).__name__)
+        reply.result = 'failed'
+        reply.snapshot = None
+    return reply

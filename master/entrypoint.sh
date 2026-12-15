@@ -71,23 +71,10 @@ migrate_keypair '/etc/salt/pki/master'
 echo "${0} args to eval: ${*}"
 if [ "$#" -gt 0 ] && [ "$1" = /usr/local/bin/salt-master ]; then
   export SALTBOX_CONFIGURATION_CONTAINER=1
-  config_dir=/var/lib/saltbox-bridge/configuration
-  mkdir -p "$config_dir" /etc/salt/saltbox.d
-  for component in salt bridge; do
-    case "$component" in
-      salt) target=/etc/salt/master.d/zzz-saltbox-managed.conf ;;
-      bridge) target=/etc/salt/saltbox.d/zzz-saltbox-managed.conf ;;
-    esac
-    file="$config_dir/$component.conf"
-    if [ ! -e "$file" ]; then
-      (umask 077; printf '%s\n' '{}' > "$file")
-    fi
-    if [ -L "$target" ]; then
-      [ "$(readlink "$target")" = "$file" ] || error "Unexpected managed link: $target"
-    else
-      ln -s "$file" "$target"
-    fi
-  done
+  managed_file=/etc/salt/master.d/zzz-saltbox-managed.conf
+  if [ -L "$managed_file" ]; then
+    error "A regular managed configuration file is required"
+  fi
 fi
 exec "$@"
 

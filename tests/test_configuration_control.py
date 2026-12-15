@@ -1,222 +1,452 @@
 from __future__ import annotations
 
+import asyncio
+import shlex
 import signal
-import sys
+import subprocess
 import time
+from concurrent.futures import ThreadPoolExecutor
+from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
-from saltbox_bridge_messages import (
-    ConfigurationValues,
-    ControllerConfiguration,
-    CoreConfigurationCommandRequest,
-    fingerprint,
-)
+import redis
+import salt.config
+from saltbox_bridge_messages import ConfigurationValues, CoreConfigurationCommandRequest, fingerprint
 
 from saltbox_bridge import configuration_control as control
 from saltbox_bridge import managed
-from saltbox_bridge.managed import overrides, write
+from saltbox_bridge.configuration import Sources, snapshot
+from saltbox_bridge.event_bus.middlewares import RestartAfterReply
+from saltbox_bridge.utils import salt_connector
 
 
 @pytest.fixture
-def lab(tmp_path, monkeypatch):
-    root = tmp_path / 'configuration'
-    root.mkdir()
-    monkeypatch.setattr(managed, 'SALT_FILE', root / 'salt.conf')
-    monkeypatch.setattr(managed, 'BRIDGE_FILE', root / 'bridge.conf')
-    monkeypatch.setattr(managed, 'ROOT', root)
-
-    def snapshot(master, opts):
-        return ControllerConfiguration(
-            salt_version='3008.5',
-            bridge_version='0.4.0',
-            saved=ConfigurationValues(salt=overrides(managed.SALT_FILE), bridge=overrides(managed.BRIDGE_FILE)),
-            running=ConfigurationValues(salt={}, bridge={}),
-        )
-
-    monkeypatch.setattr(control, 'snapshot', snapshot)
-    command = CoreConfigurationCommandRequest(
+def lab(tmp_path, settings, monkeypatch):
+    monkeypatch.delenv('SALTBOX_CONFIGURATION_CONTAINER', raising=False)
+    main = tmp_path / 'master'
+    main.write_text('id: test-master\nloop_interval: 60\n')
+    opts = salt.config.master_config(str(main), exit_on_config_errors=True)
+    state = SimpleNamespace(opts=opts, main=main, instance=[1, 123.0])
+    monkeypatch.setattr(managed, 'instance', lambda pidfile: state.instance)
+    state.command = CoreConfigurationCommandRequest(
         master='test',
         operation_id=uuid4(),
         nonce=uuid4(),
         issued=int(time.time()),
         action='save',
-        expected=fingerprint(snapshot('test', {})),
-        changes=ConfigurationValues(salt={'loop_interval': 30}, bridge={'expire': None}),
+        expected=fingerprint(snapshot(opts, Sources())),
+        changes=ConfigurationValues(salt={'loop_interval': 30}, bridge={'expire': 120}),
     )
-    return root, command
+    state.send = lambda: control.handle(state.command, 'test', state.opts)
+    return state
 
 
-def test_target_expiry_and_replay(lab):
-    root, command = lab
-    assert control.handle(command, 'wrong', {}) is None
-    expired = command.model_copy(update={'issued': int(time.time()) - 64})
-    assert control.handle(expired, 'test', {}) is None
-    for _ in range(2):
-        receipt = control.handle(command, 'test', {})
-        assert receipt and receipt.result == 'saved'
-    assert overrides(managed.BRIDGE_FILE) == {'expire': None}
-    assert not (root / 'restart').exists()
-    assert overrides(managed.SALT_FILE) == {'loop_interval': 30}
+def test_save_once_without_restart(lab, monkeypatch):
+    def unexpected(*args):
+        pytest.fail('Unexpected TLS check or repeat write')
+
+    monkeypatch.setattr(control, 'check_redis', unexpected)
+    first = lab.send()
+    assert first.result == 'saved'
+    monkeypatch.setattr(managed, 'save', unexpected)
+    assert lab.send().snapshot == first.snapshot
+    assert managed.read_yaml(managed.SALT_FILE) == {'loop_interval': 30, 'saltbox_bridge': {'expire': 120}}
+    assert first.snapshot.saved.bridge['expire'] == 120
+    assert first.snapshot.running.bridge['expire'] is None
+    assert not first.snapshot.saved.custom
 
 
-@pytest.mark.parametrize('interval', [0.5, 2.5, 2**31])
-def test_invalid_interval_rejected_before_write(lab, interval):
-    root, command = lab
-    command.changes.salt['loop_interval'] = interval
-    assert control.handle(command, 'test', {}).result == 'invalid'
+@pytest.mark.parametrize(
+    ('key', 'interval'),
+    [('loop_interval', 0.5), ('loop_interval', 2.5), ('loop_interval', 2**31), ('maintenance_interval', 0)],
+)
+def test_invalid_interval_rejected_before_write(lab, key, interval):
+    lab.command.changes.salt[key] = interval
+    assert lab.send().result == 'invalid'
     assert not managed.SALT_FILE.exists()
-    assert not (root / 'restart').exists()
 
 
 def test_external_change_wins(lab):
-    _, command = lab
-    write(managed.SALT_FILE, {'loop_interval': 90})
-    assert control.handle(command, 'test', {}).result == 'conflict'
-    assert overrides(managed.SALT_FILE) == {'loop_interval': 90}
+    managed.SALT_FILE.write_text('loop_interval: 90')
+    assert lab.send().result == 'conflict'
+    assert managed.read_yaml(managed.SALT_FILE) == {'loop_interval': 90}
+
+
+def test_external_change_during_preflight_wins(lab, monkeypatch):
+    def external(*args):
+        managed.SALT_FILE.write_text('loop_interval: 120')
+
+    monkeypatch.setattr(control, 'check_deployment', external)
+    reply = lab.send()
+    assert reply.result == 'conflict' and reply.snapshot is None
+    assert managed.SALT_FILE.read_text() == 'loop_interval: 120'
 
 
 def test_container_ports(lab, monkeypatch):
-    _, command = lab
     monkeypatch.setenv('SALTBOX_CONFIGURATION_CONTAINER', '1')
-    command.changes.salt['publish_port'] = 12345
-    assert control.handle(command, 'test', {'publish_port': 4505}).result == 'invalid'
+    lab.command.changes.salt['publish_port'] = 12345
+    assert lab.send().result == 'invalid'
     assert not managed.SALT_FILE.exists()
 
 
 @pytest.mark.parametrize('error_name', ['AuthenticationError', 'NoPermissionError'])
 def test_tls_probe_accepts_redis_acl_response_without_credentials(lab, monkeypatch, error_name):
-    from types import SimpleNamespace
-
-    import redis
-
-    root, command = lab
-    settings = SimpleNamespace(
-        redis_ssl_use=True, redis_host='test', redis_port=6379, redis_ssl_cert_reqs='required', redis_ssl_ca_certs=None
-    )
-    monkeypatch.setitem(sys.modules, 'saltbox_bridge.config', SimpleNamespace(SETTINGS=settings))
-
     def deny_ping(client):
         options = client.connection_pool.connection_kwargs
         assert not options.get('username') and not options.get('password')
         raise getattr(redis.exceptions, error_name)
 
     monkeypatch.setattr(redis.Redis, 'ping', deny_ping)
-    write(managed.BRIDGE_FILE, {'redis_ssl_use': True})
-    command.action = 'apply'
-    command.changes = ConfigurationValues(salt={}, bridge={})
-    command.expected = fingerprint(control.snapshot('test', {}))
-    assert control.handle(command, 'test', {}).result == 'restarting'
-    assert (root / 'restart').exists()
+    managed.SALT_FILE.write_text('saltbox_bridge:\n  redis_ssl_cert_reqs: optional')
+    lab.command.action = 'apply'
+    lab.command.changes = ConfigurationValues(salt={}, bridge={})
+    lab.command.expected = fingerprint(snapshot(lab.opts, Sources()))
+    assert lab.send().result == 'restarting'
 
 
 def test_redis_unavailable_does_not_save(lab, monkeypatch):
-    from types import SimpleNamespace
-
-    import redis
-
-    root, command = lab
-    settings = SimpleNamespace(
-        redis_ssl_use=True, redis_host='test', redis_port=6379, redis_ssl_cert_reqs='required', redis_ssl_ca_certs=None
-    )
-    monkeypatch.setitem(sys.modules, 'saltbox_bridge.config', SimpleNamespace(SETTINGS=settings))
-
     def offline(*args, **kwargs):
-        raise redis.exceptions.ConnectionError
+        raise redis.ConnectionError
 
     monkeypatch.setattr(redis, 'Redis', offline)
-    command.changes.bridge['redis_ssl_cert_reqs'] = 'required'
-    assert control.handle(command, 'test', {}).result == 'invalid'
+    lab.command.changes.bridge['redis_ssl_cert_reqs'] = 'optional'
+    assert lab.send().result == 'invalid'
     assert not managed.SALT_FILE.exists()
-    assert not (root / 'restart').exists()
+
+
+@pytest.mark.parametrize('option', ['sshfs_sync_on', 'salt_conf_custom_sync_on'])
+@pytest.mark.parametrize('action', ['save', 'apply', 'save_apply'])
+def test_sync_requires_accessible_service(lab, monkeypatch, option, action):
+    calls = []
+
+    def offline(args, **kwargs):
+        calls.append(args)
+        assert kwargs['timeout'] <= 5 and '--list-only' in args
+        raise subprocess.TimeoutExpired(args, 4)
+
+    monkeypatch.setattr(subprocess, 'run', offline)
+    lab.command.action = action
+    if action == 'apply':
+        managed.SALT_FILE.write_text(f'saltbox_bridge:\n  {option}: true')
+        lab.command.expected = fingerprint(snapshot(lab.opts, Sources()))
+        lab.command.changes = ConfigurationValues(salt={}, bridge={})
+    else:
+        lab.command.changes.bridge[option] = True
+    old = managed.overrides(managed.SALT_FILE)
+    assert lab.send().result == 'invalid'
+    assert len(calls) == 1 and managed.overrides(managed.SALT_FILE) == old
 
 
 @pytest.mark.parametrize('pools', ['{}', '{"pool":{"worker_count":1}}'])
 def test_invalid_worker_pools_never_activated(lab, pools):
-    root, cmd = lab
-    cmd.action = 'save_apply'
-    cmd.changes.custom = {'worker_pools': pools}
-    assert control.handle(cmd, 'test', {}).result == 'invalid'
+    lab.command.action = 'save_apply'
+    lab.command.changes.custom = {'worker_pools': pools}
+    assert lab.send().result == 'invalid'
     assert not managed.SALT_FILE.exists()
-    assert not (root / 'restart').exists()
-    assert not (root / cmd.operation_id.hex).exists()
+    assert managed.read(managed.ROOT / 'current')['result'] == 'invalid'
 
 
-def test_partial_save_preserves_previous_file(lab, monkeypatch):
-    _, cmd = lab
-    managed.SALT_FILE.write_text('loop_interval: 60')
-    cmd.expected = fingerprint(control.snapshot('test', {}))
-    original = managed.atomic_write
+@pytest.mark.parametrize('action', ['save', 'save_apply', 'apply'])
+def test_conflicting_worker_pools(lab, action):
+    other = managed.SALT_FILE.with_name('before.conf')
+    other.write_text('worker_pools:\n  one: {worker_count: 2, commands: ["*"]}')
+    lab.command.action = action
+    if action == 'apply':
+        managed.SALT_FILE.write_text('worker_pools:\n  two: {worker_count: 2, commands: ["*"]}')
+        lab.command.changes = ConfigurationValues(salt={}, bridge={})
+        with pytest.raises(ValueError):
+            salt.config.master_config(str(lab.main), exit_on_config_errors=True)
+    else:
+        lab.command.changes.custom = {'worker_pools': '{"two":{"worker_count":2,"commands":["*"]}}'}
+    old = managed.overrides(managed.SALT_FILE)
+    lab.command.expected = fingerprint(snapshot(lab.opts, Sources()))
+    assert lab.send().result == 'invalid'
+    assert managed.overrides(managed.SALT_FILE) == old
 
-    def fail_bridge(path, data):
-        if path == managed.BRIDGE_FILE:
+
+def test_single_file_reload(lab, settings):
+    lab.command.changes.salt['log_level'] = 'info'
+    lab.command.changes.bridge['log_level'] = 'DEBUG'
+    lab.command.changes.custom = {'discovery': 'true', 'nodegroups': '[{"group":"n*"}]'}
+    assert lab.send().result == 'saved'
+    lab.instance = [1, 124.0]
+    opts = salt.config.master_config(str(lab.main), exit_on_config_errors=True)
+    settings.initialize(opts)
+    from saltbox_bridge.additional_options import startup_options
+
+    startup_options.cache_clear()
+    fresh = snapshot(opts, Sources())
+    assert fresh.running.custom == fresh.saved.custom == lab.command.changes.custom
+    assert fresh.running.bridge['log_level'] == 'DEBUG'
+    assert fresh.running.salt['log_level'] == 'info'
+    assert fresh.running.bridge['expire'] == 120
+
+
+@pytest.mark.parametrize(('name', 'value'), [('saltbox_bridge', '{}'), ('discovery', '{"invalid":1}')])
+def test_reserved_or_invalid_option(lab, name, value):
+    lab.command.changes.custom = {name: value}
+    assert lab.send().result == 'invalid'
+    assert not managed.SALT_FILE.exists()
+
+
+def test_disk_failure_does_not_schedule_restart(lab, monkeypatch):
+    def fail(*args):
+        managed.SALT_FILE.write_text('partial')
+        raise OSError
+
+    lab.command.action = 'save_apply'
+    monkeypatch.setattr(managed, 'save', fail)
+    reply = lab.send()
+    assert reply.result == 'failed' and reply.snapshot is None
+    assert managed.SALT_FILE.read_text() == 'partial'
+    assert not isinstance(reply, control.RestartReceipt)
+
+
+def test_failed_receipt_does_not_block_next_operation(lab, monkeypatch):
+    lab.command.action = 'save_apply'
+    with monkeypatch.context() as patch:
+
+        def fail(*args):
             raise OSError
-        original(path, data)
 
-    monkeypatch.setattr(managed, 'atomic_write', fail_bridge)
-    assert control.handle(cmd, 'test', {}).result == 'failed'
-    assert managed.SALT_FILE.read_text() == 'loop_interval: 60'
-    assert not managed.BRIDGE_FILE.exists()
-
-
-def test_restart_requires_new_engine(lab, monkeypatch):
-    root, cmd = lab
-    cmd.action = 'save_apply'
-    assert control.handle(cmd, 'test', {}).result == 'restarting'
-    control.confirm_restart()
-    cmd.action = 'status'
-    assert control.handle(cmd, 'test', {}).result == 'restarting'
-    monkeypatch.setattr(control, 'BOOT_ID', 'new')
-    control.confirm_restart()
-    assert control.handle(cmd, 'test', {}).result == 'applied'
-    assert not (root / 'restart').exists()
+        patch.setattr(control, 'write', fail)
+        assert lab.send().result == 'failed'
+    lab.command.expected = fingerprint(snapshot(lab.opts, Sources()))
+    lab.command.operation_id = uuid4()
+    assert lab.send().result == 'restarting'
 
 
 @pytest.mark.parametrize('container', [True, False])
-def test_native_restart(lab, monkeypatch, container):
-    _, cmd = lab
-    cmd.action = 'save_apply'
-    assert control.handle(cmd, 'test', {}).result == 'restarting'
+def test_native_restart_once_after_publication(lab, settings, monkeypatch, container):
     calls = []
+    lab.command.action = 'save_apply'
     monkeypatch.setenv('SALTBOX_CONFIGURATION_CONTAINER', '1' if container else '')
     monkeypatch.setattr(control.os, 'kill', lambda pid, sig: calls.append((pid, sig)))
     monkeypatch.setattr(control.subprocess, 'run', lambda argv, **kw: calls.append(argv))
-    control.restart_master('op' + cmd.operation_id.hex)
-    assert calls == (
-        [(1, signal.SIGTERM)] if container else [['/usr/bin/systemctl', '--no-block', 'restart', 'salt-master.service']]
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        replies = list(pool.map(lambda _: lab.send(), range(2)))
+    assert not calls and [r.result for r in replies] == ['restarting', 'restarting']
+
+    async def publish(msg):
+        await asyncio.sleep(0)
+        calls.append('published')
+
+    for reply in replies:
+        asyncio.run(RestartAfterReply().publish_scope(publish, reply))
+    action = (
+        (1, signal.SIGTERM) if container else ['/usr/bin/systemctl', '--no-block', 'restart', 'salt-master.service']
     )
+    assert calls.count(action) == 1 and calls[0] == 'published'
+    lab.command.action = 'status'
+    # Reloading the Bridge engine with the same master cannot acknowledge the restart.
+    settings.initialize(lab.opts)
+    assert lab.send().result == 'restarting'
+    lab.instance = [1, 124.0]
+    lab.opts = salt.config.master_config(str(lab.main), exit_on_config_errors=True)
+    settings.initialize(lab.opts)
+    confirmed = lab.send()
+    assert confirmed.result == 'applied'
+    assert confirmed.snapshot.running.salt['loop_interval'] == 30
+    assert confirmed.snapshot.running.bridge['expire'] == 120
+
+
+def test_failed_publication_never_restarts(lab):
+    lab.command.action = 'save_apply'
+    reply = lab.send()
+
+    async def fail(msg):
+        await asyncio.sleep(0)
+        raise OSError
+
+    with pytest.raises(OSError):
+        asyncio.run(RestartAfterReply().publish_scope(fail, reply))
+    lab.command.action = 'status'
+    assert lab.send().result == 'failed'
 
 
 def test_failed_restart_keeps_saved_settings(lab, monkeypatch):
-    _, cmd = lab
-    cmd.action = 'save_apply'
-    control.handle(cmd, 'test', {})
-    monkeypatch.delenv('SALTBOX_CONFIGURATION_CONTAINER', raising=False)
+    lab.command.action = 'save_apply'
+    lab.send()
 
     def denied(*args, **kwargs):
         raise PermissionError
 
     monkeypatch.setattr(control.subprocess, 'run', denied)
-    control.restart_master('op' + cmd.operation_id.hex)
-    cmd.action = 'status'
-    assert control.handle(cmd, 'test', {}).result == 'failed'
-    assert overrides(managed.SALT_FILE)['loop_interval'] == 30
+    control.restart_master(lab.command.operation_id.hex, published=True)
+    lab.command.action = 'status'
+    assert lab.send().result == 'failed'
+    assert managed.overrides(managed.SALT_FILE)['loop_interval'] == 30
 
 
-def test_restart_checks_ports_from_other_salt_files(lab, monkeypatch):
-    root, command = lab
-    monkeypatch.setenv('SALTBOX_CONFIGURATION_CONTAINER', '1')
-    original = control.snapshot
+def test_first_save_uses_private_file_and_ignores_experimental_inputs(lab):
+    managed.ROOT.mkdir()
+    legacy = managed.ROOT / 'salt.conf'
+    legacy.write_text('worker_threads: 10')
+    assert lab.send().result == 'saved'
+    assert managed.SALT_FILE.stat().st_mode & 0o777 == 0o600
+    assert 'worker_threads' not in managed.read_yaml(managed.SALT_FILE)
+    assert legacy.read_text() == 'worker_threads: 10'
+    assert not (managed.ROOT / 'migrated').exists()
 
-    def external_port(master, opts):
-        current = original(master, opts)
-        current.saved.salt['publish_port'] = 4605
-        return current
 
-    monkeypatch.setattr(control, 'snapshot', external_port)
-    opts = {'publish_port': 4505}
-    command.expected = fingerprint(external_port('test', opts))
-    command.action = 'save_apply'
-    assert control.handle(command, 'test', opts).result == 'invalid'
-    assert not (root / 'restart').exists()
+def test_recent_uuids_share_one_receipt_and_expire_by_issue_time(lab, monkeypatch):
+    stamp = lab.command.issued
+    monkeypatch.setattr(time, 'time', lambda: stamp)
+    first = lab.command.model_copy(deep=True)
+    assert lab.send().result == 'saved'
+    lab.command.operation_id = uuid4()
+    lab.command.expected = fingerprint(snapshot(lab.opts, Sources()))
+    lab.command.changes.salt['loop_interval'] = 35
+    assert lab.send().result == 'saved'
+    second = lab.command
+    lab.command = first
+    assert lab.send().result == 'saved'
+    assert managed.read_yaml(managed.SALT_FILE)['loop_interval'] == 35
+    assert not list(managed.ROOT.glob('op*'))
+    stamp += control.COMMAND_WINDOW
+    assert lab.send().result == 'saved'
+    stamp += 1
+    assert lab.send() is None
+    lab.command = second.model_copy(update={'operation_id': uuid4(), 'issued': stamp})
+    lab.command.expected = fingerprint(snapshot(lab.opts, Sources()))
+    assert lab.send().result == 'saved'
+    assert managed.read(managed.ROOT / 'current')['recent'] == {}
+
+
+@pytest.mark.parametrize(
+    ('option', 'name', 'source'),
+    [
+        ('sshfs_sync_on', 'sshfs', 'sshfs_source'),
+        ('salt_conf_custom_sync_on', 'salt_conf', 'salt_conf_custom_source'),
+    ],
+)
+def test_probe_uses_sync_pillar_paths_without_creating_keys(lab, settings, monkeypatch, option, name, source):
+    pillar = settings.SETTINGS.sync_pillar()
+    lab.command.changes.bridge[option] = True
+    run = []
+
+    def probe(args, **kwargs):
+        run.append(args)
+        ssh = shlex.split(args[args.index('-e') + 1])
+        known_hosts = f'-oUserKnownHostsFile=/dev/null "{pillar["ssh_dir"]}/known_hosts"'
+        assert known_hosts in ssh
+        assert '-oIdentitiesOnly=yes' in ssh
+        assert f'-oIdentityFile="{pillar[name + "_privkey"]}"' in ssh
+        assert ssh[ssh.index('-p') + 1] == str(pillar[f'{name}_port'])
+        assert args[-1] == f'{pillar[name + "_user"]}@{pillar[name + "_server"]}:{pillar[source]}'
+
+    monkeypatch.setattr(subprocess, 'run', probe)
+    assert lab.send().result == 'saved'
+    assert len(run) == 1
+    assert not settings.SETTINGS.ssh_dir.exists()
+
+
+def test_only_engine_start_creates_key_directories(lab, settings, monkeypatch, tmp_path):
+    keys = []
+    monkeypatch.setattr(settings, 'ensure_ssh_key', keys.append)
+    settings.initialize(lab.opts)
+    pillar = settings.SETTINGS.sync_pillar()
+    assert not keys and not (tmp_path / 'ssh').exists()
+    settings.initialize(lab.opts, engine=True)
+    for service in ('sshfs', 'salt_conf'):
+        key = tmp_path / 'ssh' / f'{service}_ed25519'
+        assert key in keys
+        assert pillar[f'{service}_privkey'] == str(key)
+        assert pillar[f'{service}_pubkey'] == str(key.with_suffix('.pub'))
+    for folder in ('ssh', 'gpg'):
+        assert (tmp_path / folder).stat().st_mode & 0o777 == 0o700
+
+
+def test_merge_preserves_only_managed_keys(lab):
+    other = managed.SALT_FILE.with_name('before.conf')
+    other.write_text('test_values: {other: keep}\ntest_list: [first, second]\n')
+    lab.command.changes.custom = {'test_values': '{"mine":2}', 'test_list': '["second","third"]'}
+    lab.command.expected = fingerprint(snapshot(lab.opts, Sources()))
+    reply = lab.send()
+    assert reply.result == 'saved'
+    loaded = salt.config.master_config(str(lab.main), exit_on_config_errors=True)
+    effective = Sources().effective(lab.main)
+    assert loaded['test_values'] == effective['test_values'] == {'other': 'keep', 'mine': 2}
+    assert loaded['test_list'] == effective['test_list'] == ['first', 'second', 'third']
+    assert reply.snapshot.saved.custom == lab.command.changes.custom
+
+
+@pytest.mark.parametrize('before, desired', [('1', '[true]'), ('[1]', '[[true]]')])
+def test_salt_list_merge_does_not_confuse_boolean_and_integer(lab, before, desired):
+    managed.SALT_FILE.with_name('before.conf').write_text(f'test_list: [{before}]')
+    lab.command.changes.custom = {'test_list': desired}
+    lab.command.expected = fingerprint(snapshot(lab.opts, Sources()))
+    assert lab.send().result == 'invalid'
     assert not managed.SALT_FILE.exists()
+
+
+def test_explicit_include_must_not_reorder_a_list(lab):
+    lab.main.write_text('include: last.yml')
+    lab.main.with_name('last.yml').write_text('test_list: [second, first]')
+    lab.command.changes.custom = {'test_list': '["first","second"]'}
+    lab.command.expected = fingerprint(snapshot(lab.opts, Sources()))
+    assert lab.send().result == 'invalid'
+    assert not managed.SALT_FILE.exists()
+
+
+def test_preserve_other_bridge_settings_from_master(lab):
+    lab.main.write_text('saltbox_bridge: {expire: 123}')
+    lab.command.changes.bridge = {'log_level': 'DEBUG'}
+    lab.command.expected = fingerprint(snapshot(lab.opts, Sources()))
+    assert lab.send().result == 'invalid'
+    assert not managed.SALT_FILE.exists()
+
+
+def test_preflight_validates_the_new_installation_endpoints(lab, monkeypatch):
+    managed.BASE_FILE.write_text(managed.BASE_FILE.read_text().replace('example.invalid', 'new.invalid'))
+    lab.command.changes.bridge['sshfs_sync_on'] = True
+    lab.command.expected = fingerprint(snapshot(lab.opts, Sources()))
+
+    def offline(pillar, name, source):
+        assert pillar[f'{name}_server'] == 'new.invalid'
+        raise ValueError
+
+    monkeypatch.setattr(control, 'check_sync', offline)
+    assert lab.send().result == 'invalid'
+    assert not managed.SALT_FILE.exists()
+
+
+@pytest.mark.parametrize('option', ['sshfs_sync_on', 'salt_conf_custom_sync_on'])
+def test_block_synchronizing_a_shared_directory_with_itself(lab, monkeypatch, option):
+    monkeypatch.setenv('SALTBOX_SHARED_STORAGE', '1')
+    lab.command.changes.bridge[option] = True
+    monkeypatch.setattr(control, 'check_sync', lambda *_: pytest.fail('must not contact the shared directory'))
+    assert lab.send().result == 'invalid'
+    assert not managed.SALT_FILE.exists()
+
+
+def test_expired_reply_cannot_restart(lab, monkeypatch):
+    lab.command.action = 'save_apply'
+    receipt = lab.send()
+    assert receipt.result == 'restarting'
+    deadline = managed.read(managed.ROOT / 'current')['deadline']
+    monkeypatch.setattr(time, 'time', lambda: deadline)
+    monkeypatch.setattr(subprocess, 'run', lambda *_a, **_k: pytest.fail('late restart'))
+    control.restart_master(lab.command.operation_id.hex, published=True)
+    assert managed.read(managed.ROOT / 'current')['result'] == 'unknown'
+
+
+def test_reject_hardlinked_managed_file(lab):
+    managed.SALT_FILE.write_text('loop_interval: 60')
+    backup = managed.SALT_FILE.with_suffix('.bak')
+    backup.hardlink_to(managed.SALT_FILE)
+    lab.command.action = 'save_apply'
+    assert lab.send().result == 'invalid'
+    assert backup.read_text() == 'loop_interval: 60'
+
+
+@pytest.mark.parametrize(('interface', 'host'), [('127.0.0.1', '127.0.0.1'), ('::1', '[::1]')])
+def test_configured_transport_uses_salt_master_address(tmp_path, monkeypatch, interface, host):
+    (tmp_path / '.root_key').write_text('test')
+    opts = {'cachedir': str(tmp_path), 'transport': 'tcp', 'interface': interface, 'ret_port': 4516}
+    monkeypatch.setattr(salt_connector.ReqChannel, 'factory', lambda *args, **kwargs: kwargs['master_uri'])
+
+    connection = salt_connector.SaltConnector(opts, redis.Redis())
+
+    assert connection.channel == f'tcp://{host}:4516'

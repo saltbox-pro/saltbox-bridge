@@ -12,7 +12,7 @@ from saltbox_bridge_messages import (
     GatheredMinionSchema,
 )
 
-from saltbox_bridge.config import SETTINGS
+from saltbox_bridge import config
 from saltbox_bridge.event_bus.middlewares import MastersAuthMiddleware
 from saltbox_bridge.utils.salt_connector import SaltConnector
 
@@ -31,7 +31,7 @@ async def gather_minions(
     salt_connector: SaltConnector = Context(),  # ruff: ignore[function-call-in-default-argument]
 ) -> BridgeGatherMinionsResponse:
     minions: list[str] = await salt_connector.gather_minions(tgt=message.tgt, tgt_type=message.tgt_type)
-    minions_slice = minions[: SETTINGS.max_count_of_gather_minions]
+    minions_slice = minions[: config.SETTINGS.max_count_of_gather_minions]
     result = BridgeGatherMinionsResponse(
         count=len(minions_slice),
         minions=[GatheredMinionSchema(minion_id=minion, master=salt_master) for minion in minions_slice],

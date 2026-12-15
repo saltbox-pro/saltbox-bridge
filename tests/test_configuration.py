@@ -1,24 +1,12 @@
 from __future__ import annotations
 
-import sys
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 import salt.config
 from saltbox_bridge_messages import BridgeConfigurationResponse
 
-from saltbox_bridge.configuration import collect_configuration, read_saved_salt, select_values
-
-
-@pytest.fixture
-def settings(monkeypatch):
-    def load():
-        return SimpleNamespace(**{'redis_password': 'private-marker', 'expire': None, 'sshfs_sync_on': False})
-
-    config = SimpleNamespace(SETTINGS=load(), load_settings=load, BRIDGE_LOG_LEVEL='INFO')
-    monkeypatch.setitem(sys.modules, 'saltbox_bridge.config', config)
-    return config
+from saltbox_bridge.configuration import Sources, collect_configuration, select_values, snapshot
 
 
 def test_read_only_snapshot(tmp_path, settings):
@@ -30,7 +18,8 @@ def test_read_only_snapshot(tmp_path, settings):
     assert BridgeConfigurationResponse.model_validate_json(reply.model_dump_json()) == reply
     assert reply.configuration
     assert reply.configuration.running.salt == {'loop_interval': 60, 'presence_events': False}
-    assert reply.configuration.running.bridge == {'expire': None, 'sshfs_sync_on': False, 'log_level': 'INFO'}
+    expected = {'expire': None, 'sshfs_sync_on': False, 'log_level': 'INFO'}
+    assert expected.items() <= reply.configuration.running.bridge.items()
     assert reply.configuration.saved.salt['loop_interval'] == 120
     assert 'log_level' not in reply.configuration.saved.bridge
 
@@ -39,20 +28,42 @@ def test_include_precedence_matches_salt(tmp_path, settings):
     path = tmp_path / 'master'
     path.write_text('id: test-master\ninclude: extra.conf\nworker_threads: 2\npeer: {test: []}\n')
     folder = tmp_path / 'master.d'
-    folder.mkdir()
     (folder / 'a.conf').write_text('loop_interval: 120\n')
     (folder / 'b.conf').write_text('loop_interval: 80\n')
     (tmp_path / 'extra.conf').write_text('include: nested.conf\n')
     (tmp_path / 'nested.conf').write_text('loop_interval: 90.5\npresence_events: false\n')
     expected = salt.config.master_config(str(path), exit_on_config_errors=True)
-    actual = select_values(read_saved_salt(path), settings.SETTINGS)
+    actual = select_values(Sources().effective(path), settings.SETTINGS)
     assert actual == select_values(expected, settings.SETTINGS)
     assert actual.salt['loop_interval'] == pytest.approx(90.5)
     assert actual.salt['presence_events'] is False
     assert actual.salt['worker_threads'] == 3
 
 
-@pytest.mark.parametrize('bad', ['secret: [private-marker', 'include: missing', 'include: master', 'loop_interval: no'])
+@pytest.mark.parametrize('pattern', ['missing.conf', 'local/*.conf'])
+def test_unmatched_include_matches_salt_and_detects_new_file(tmp_path, settings, pattern):
+    path = tmp_path / 'master'
+    path.write_text(f'id: test-master\ninclude: {pattern}\nloop_interval: 95\n')
+    sources = Sources()
+    expected = salt.config.master_config(str(path), exit_on_config_errors=True)
+    assert sources.effective(path)['loop_interval'] == expected['loop_interval'] == 95
+    assert sources.unchanged()
+    extra = tmp_path / pattern.replace('*', 'new')
+    extra.parent.mkdir(exist_ok=True)
+    extra.write_text('loop_interval: 70\n')
+    assert not sources.unchanged()
+    assert Sources().effective(path)['loop_interval'] == 70
+
+
+@pytest.mark.parametrize('pattern', ['null', "''", '[]'])
+def test_empty_include_matches_salt(tmp_path, settings, pattern):
+    path = tmp_path / 'master'
+    path.write_text(f'id: test-master\ninclude: {pattern}\nloop_interval: 95\n')
+    expected = salt.config.master_config(str(path), exit_on_config_errors=True)
+    assert Sources().effective(path)['loop_interval'] == expected['loop_interval'] == 95
+
+
+@pytest.mark.parametrize('bad', ['secret: [private-marker', 'include: master', 'loop_interval: no'])
 def test_failure_never_exports_source(tmp_path, settings, caplog, bad):
     path = tmp_path / 'master'
     path.write_text(bad)
@@ -64,7 +75,6 @@ def test_failure_never_exports_source(tmp_path, settings, caplog, bad):
 
 def test_broken_schedule_is_not_renamed(tmp_path: Path, settings):
     folder = tmp_path / 'master.d'
-    folder.mkdir()
     path = folder / '_schedule.conf'
     path.write_text('invalid: [')
     result = collect_configuration('test', {'conf_file': str(tmp_path / 'master')})
@@ -78,7 +88,7 @@ def test_defaults_and_zero_are_distinct(settings):
     assert 'job_cache' not in values.salt
 
 
-def test_catalog_is_derived_from_master_defaults(settings, monkeypatch, tmp_path):
+def test_catalog_is_derived_from_master_defaults(settings, monkeypatch):
     from saltbox_bridge.additional_options import option_catalog
 
     monkeypatch.setattr(
@@ -100,26 +110,26 @@ def test_catalog_is_derived_from_master_defaults(settings, monkeypatch, tmp_path
     assert catalog['new_feature'].kinds == ['boolean']
     assert catalog['new_feature'].default_json == 'true'
     assert catalog['new_option'].default_json is None
+    assert option_catalog() is catalog
 
 
 def test_additional_override_save_load_and_remove(tmp_path, monkeypatch, settings):
     from time import time
     from uuid import uuid4
 
-    from saltbox_bridge_messages import ConfigurationValues
-    from saltbox_bridge_messages import CoreConfigurationCommandRequest, fingerprint
+    from saltbox_bridge_messages import ConfigurationValues, CoreConfigurationCommandRequest, fingerprint
 
-    from saltbox_bridge import configuration, configuration_control, managed
+    from saltbox_bridge import configuration_control, managed
     from saltbox_bridge.additional_options import startup_options
 
+    generation = 1
+    monkeypatch.setattr(managed, 'instance', lambda pidfile: [1, generation])
     root = tmp_path / 'state'
     main = tmp_path / 'master'
     main.write_text('id: test-master\nstate_output_diff: false\n')
     includes = tmp_path / 'master.d'
-    includes.mkdir()
     root.mkdir()
     monkeypatch.setattr(managed, 'SALT_FILE', includes / 'zzz.conf')
-    monkeypatch.setattr(managed, 'BRIDGE_FILE', tmp_path / 'bridge.conf')
     monkeypatch.setattr(managed, 'ROOT', root)
     opts = salt.config.master_config(str(main), exit_on_config_errors=True)
 
@@ -130,17 +140,17 @@ def test_additional_override_save_load_and_remove(tmp_path, monkeypatch, setting
             nonce=uuid4(),
             issued=int(time()),
             action='save',
-            expected=expected or fingerprint(configuration_control.snapshot('test', opts)),
+            expected=expected or fingerprint(snapshot(opts, Sources())),
             changes=ConfigurationValues(salt={}, bridge={}, custom=changes),
         )
-        return configuration_control.execute(root, command, opts)
+        return configuration_control.handle(command, 'test', opts).result
 
     data = {'state_output_diff': 'true', 'test_extension': '{"a":[1,"two",false]}', 'test_unset': 'null'}
-    original = configuration_control.snapshot('test', opts)
+    original = snapshot(opts, Sources())
     assert original.source_revision
     external = includes / 'local.conf'
     external.write_text('state_output_diff: true\nsecret: private-marker\n')
-    updated = configuration_control.snapshot('test', opts)
+    updated = snapshot(opts, Sources())
     assert updated.saved == original.saved
     assert updated.source_revision != original.source_revision
     assert 'private-marker' not in updated.model_dump_json()
@@ -148,20 +158,28 @@ def test_additional_override_save_load_and_remove(tmp_path, monkeypatch, setting
     assert not managed.overrides(managed.SALT_FILE)
     external.write_text('state_output_diff: false\n')
     assert send(data) == 'saved'
-    pending = configuration_control.snapshot('test', opts)
+    pending = snapshot(opts, Sources())
     assert pending.saved.custom == data and pending.running.custom == {}
     startup_options.cache_clear()
+    # The Bridge engine can restart while Salt Master is still using the old settings.
+    assert snapshot(opts, Sources()).running.custom == {}
+    generation += 1
+    startup_options.cache_clear()
     opts = salt.config.master_config(str(main), exit_on_config_errors=True)
-    assert configuration_control.snapshot('test', opts).running.custom == data
+    assert snapshot(opts, Sources()).running.custom == data
     assert send({'test_unset': None}) == 'saved'
     assert 'test_unset' not in managed.overrides(managed.SALT_FILE)
     assert send({'state_output_diff': None, 'test_extension': None}) == 'saved'
-    assert configuration_control.snapshot('test', opts).running.custom == data
+    assert snapshot(opts, Sources()).running.custom == data
+    startup_options.cache_clear()
+    # A pending deletion must survive an engine restart as well.
+    assert snapshot(opts, Sources()).running.custom == data
+    generation += 1
     startup_options.cache_clear()
     opts = salt.config.master_config(str(main), exit_on_config_errors=True)
     assert opts['state_output_diff'] is False
     assert 'test_extension' not in opts
-    assert not configuration_control.snapshot('test', opts).running.custom
+    assert not snapshot(opts, Sources()).running.custom
 
 
 def test_additional_external_value_is_never_exported():

@@ -1,16 +1,17 @@
-"""Discover option types locally. Export values only for Salt.Box-owned overrides."""
+"""Export only the additional values explicitly owned by Salt.Box."""
 
 from __future__ import annotations
 
-from copy import deepcopy
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
 import salt.config  # type: ignore[import-untyped]
-from saltbox_bridge_messages import OptionHint, SaltOptions, encode_value, public_name, value_kind
+import salt.utils.data  # type: ignore[import-untyped]
+from saltbox_bridge_messages import OptionHint, SaltOptions, decode_value, encode_value, public_name, value_kind
 
-from saltbox_bridge.managed import overrides
+from saltbox_bridge import managed
+from saltbox_bridge.managed import BRIDGE_SECTION, overrides
 
 _TYPES = {
     str: 'string',
@@ -23,10 +24,11 @@ _TYPES = {
 }
 
 
+@lru_cache(maxsize=1)
 def option_catalog() -> dict[str, OptionHint]:
     catalog = {}
     for name, default in salt.config.DEFAULT_MASTER_OPTS.items():
-        if name in SaltOptions.__annotations__ or not public_name(name):
+        if name in SaltOptions.__annotations__ or name == BRIDGE_SECTION or not public_name(name):
             continue
         rule = salt.config.VALID_OPTS.get(name)
         allowed = rule if isinstance(rule, tuple) else (rule,)
@@ -34,7 +36,6 @@ def option_catalog() -> dict[str, OptionHint]:
         if not kinds and value_kind(default):
             kinds = [value_kind(default)]
         if kinds:
-            # Never include paths, file contents or credentials from the host.
             safe = value_kind(default) in {'boolean', 'integer', 'number', 'null'} or (
                 bool(value_kind(default)) and default in ('', [], {})
             )
@@ -42,23 +43,49 @@ def option_catalog() -> dict[str, OptionHint]:
     return catalog
 
 
-def managed_options(path: Path) -> dict[str, Any]:
-    values = overrides(path)
-    return {name: v for name, v in values.items() if name not in SaltOptions.__annotations__}
+def custom_options(values: dict) -> dict:
+    return {k: v for k, v in values.items() if k != BRIDGE_SECTION and k not in SaltOptions.__annotations__}
 
 
 @lru_cache(maxsize=1)
-def startup_options(path: Path) -> dict[str, Any]:
-    # The first snapshot precedes any writes by this Bridge process.
-    return managed_options(path)
+def startup_options(path: Path, pidfile: str) -> dict[str, Any]:
+    record = managed.read(managed.ROOT / 'current', {})
+    if 'active_custom' in record and record['instance'] == managed.instance(pidfile):
+        return {key: decode_value(value) for key, value in record['active_custom'].items()}
+    return custom_options(overrides(path))
+
+
+def normalized(name: str, value: Any) -> Any:
+    if name == 'nodegroups':
+        if value is None:
+            return {}
+        if salt.utils.data.is_dictlist(value):
+            return salt.utils.data.repack_dictlist(value)
+    if name == 'discovery' and value is not None and value is not False:
+        if value is True:
+            value = {}
+        if not isinstance(value, dict) or value.keys() - {'port', 'mapping', 'attempts', 'pause', 'match'}:
+            raise ValueError
+        return {'port': 4520, 'mapping': {}, **value}
+    return value
+
+
+def contains(actual: Any, owned: Any) -> bool:
+    if isinstance(owned, dict) and isinstance(actual, dict):
+        return all(k in actual and contains(actual[k], v) for k, v in owned.items())
+    if isinstance(owned, list) and isinstance(actual, list):
+        # Salt combines matching lists from multiple files and suppresses duplicates.
+        # Equality in Python conflates True with 1. Compare typed JSON in order.
+        items = iter(encode_value(item) for item in actual)
+        return all(encode_value(expected) in items for expected in owned)
+    return type(actual) is type(owned) and actual == owned
 
 
 def tracked_values(managed: dict[str, Any], effective: dict[str, Any]) -> dict[str, str | None]:
     result: dict[str, str | None] = {}
     for name, value in managed.items():
-        encoded = encode_value(value)
-        if name not in effective or encoded != encode_value(deepcopy(effective[name])):
-            # A higher-priority include may contain a private value. Never forward it.
+        if name not in effective or not contains(normalized(name, effective[name]), normalized(name, value)):
             raise ValueError
-        result[name] = encoded
+        # The effective map may also include private data from another file.
+        result[name] = encode_value(value)
     return result

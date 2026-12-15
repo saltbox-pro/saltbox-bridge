@@ -10,6 +10,7 @@ from redis.exceptions import ConnectionError as RedisConnectionError
 from redis.exceptions import TimeoutError as RedisTimeoutError
 from saltbox_bridge_messages import BridgePillarDataRequest
 
+from saltbox_bridge import config
 from saltbox_bridge.exceptions import CorePillarError
 from saltbox_bridge.utils.compat import get_saltbox_master_id
 from saltbox_bridge.utils.core_connector import CoreConnector
@@ -23,15 +24,11 @@ LOGGER = logging.getLogger(__name__)
 def __virtual__() -> bool | tuple[bool, str]:  # ruff: ignore[dunder-function-name]
     if __opts__['__role'] != 'master':
         return False, f'{__name__} runs on master only'
+    config.initialize(__opts__)
     return True
 
 
-async def async_ext_pillar(
-    minion_id: str,
-    pillar: dict,
-    *args: Any,
-    **kwargs: Any
-) -> dict:
+async def async_ext_pillar(minion_id: str, pillar: dict, *args: Any, **kwargs: Any) -> dict:
 
     opts = copy.deepcopy(__opts__)
 
@@ -81,15 +78,7 @@ async def async_ext_pillar(
     return pillars
 
 
-def ext_pillar(
-    minion_id: str,
-    pillar: dict,
-    *args: Any,
-    **kwargs: Any
-) -> dict:
+def ext_pillar(minion_id: str, pillar: dict, *args: Any, **kwargs: Any) -> dict:
     with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
-        future = executor.submit(
-            asyncio.run,
-            async_ext_pillar(minion_id, pillar, *args, **kwargs)
-        )
+        future = executor.submit(asyncio.run, async_ext_pillar(minion_id, pillar, *args, **kwargs))
         return future.result()

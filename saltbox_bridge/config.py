@@ -5,15 +5,16 @@ import os
 import sys
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any, Literal
 
 from pydantic import DirectoryPath, model_validator
 from pydantic_settings import BaseSettings, PydanticBaseSettingsSource, SettingsConfigDict, YamlConfigSettingsSource
 
-from saltbox_bridge.managed import bridge_overrides
+from saltbox_bridge.managed import bridge_options, locked
 from saltbox_bridge.utils.ssh import ensure_ssh_key
 from saltbox_bridge.utils.types import SslCertReqs
 
-BRIDGE_LOG_LEVEL = str(bridge_overrides().get('log_level', os.getenv('SALTBOX_BRIDGE_LOG_LEVEL', 'INFO'))).upper()
+DEFAULT_LOG_LEVEL = os.getenv('SALTBOX_BRIDGE_LOG_LEVEL', 'INFO').upper()
 
 
 def configure_logging(format: str) -> None:
@@ -22,7 +23,7 @@ def configure_logging(format: str) -> None:
     handler.setFormatter(formatter)
     root_logger = logging.getLogger()
     root_logger.propagate = False
-    root_logger.setLevel(BRIDGE_LOG_LEVEL)
+    root_logger.setLevel(SETTINGS.log_level)
     root_logger.handlers.clear()
     root_logger.addHandler(handler)
 
@@ -51,6 +52,7 @@ class Settings(BaseSettings):
     redis_ssl_ca_certs: str | None = None
 
     # General Salt.Box
+    log_level: str = DEFAULT_LOG_LEVEL
     var_dir: DirectoryPath = Path('/var/lib/saltbox-bridge/')
     expire: int | None = 604800
     max_count_of_gather_minions: int = 100
@@ -99,6 +101,38 @@ class Settings(BaseSettings):
         return self
 
     @property
+    def ssh_dir(self) -> Path:
+        return self.var_dir / 'ssh'
+
+    def ssh_key(self, service: Literal['sshfs', 'salt_conf'], *, public: bool = False) -> Path:
+        key = self.ssh_dir / f'{service}_ed25519'
+        return key.with_suffix('.pub') if public else key
+
+    def sync_pillar(self) -> dict[str, Any]:
+        """Share the same installation settings between the read-only probe and Salt state."""
+        return {
+            'ssh_dir': str(self.ssh_dir),
+            'sshfs_sync_on': self.sshfs_sync_on,
+            'sshfs_server': self.sshfs_server,
+            'sshfs_port': self.sshfs_port,
+            'sshfs_user': self.sshfs_user,
+            'sshfs_privkey': str(self.ssh_key('sshfs')),
+            'sshfs_pubkey': str(self.ssh_key('sshfs', public=True)),
+            'sshfs_source': f'{self.sshfs_source}/',
+            'sshfs_destination': f'{self.sshfs_destination}/',
+            'salt_conf_server': self.salt_conf_server,
+            'salt_conf_port': self.salt_conf_port,
+            'salt_conf_user': self.salt_conf_user,
+            'salt_conf_privkey': str(self.ssh_key('salt_conf')),
+            'salt_conf_pubkey': str(self.ssh_key('salt_conf', public=True)),
+            'salt_conf_source': f'{self.salt_conf_source}/',
+            'salt_conf_destination': f'{self.salt_conf_destination}/',
+            'salt_conf_custom_sync_on': self.salt_conf_custom_sync_on,
+            'salt_conf_custom_source': f'{self.salt_conf_custom_source}/',
+            'salt_conf_custom_destination': f'{self.salt_conf_custom_destination}/',
+        }
+
+    @property
     def redis_protocol(self) -> str:
         return 'rediss' if self.redis_ssl_use else 'redis'
 
@@ -113,54 +147,20 @@ class Settings(BaseSettings):
         )
 
 
-def load_settings() -> Settings:
-    overrides = bridge_overrides()
-    overrides.pop('log_level', None)
-    return Settings(**overrides)
+SETTINGS: Settings
 
 
-SETTINGS = load_settings()
-
-
-class Hierarhy:
-    """
-    File hierarhy
-
-    Paths are not directly configurable with config file.
-    Directories are guaranted to be created and have correct mode.
-    """
-
-    SSH_DIR_MODE: int = 0o700
-    GPG_DIR_MODE: int = 0o700
-
-    def __init__(self) -> None:
-        self.var_dir: Path = SETTINGS.var_dir
-        # Place to keep SSH client files
-        self.ssh_dir: Path = self.var_dir / 'ssh'
-        self.gpg_dir: Path = self.var_dir / 'gpg'
-        # Key pair to obtain Salt.Box SLS files and modules
-        self.salt_conf_privkey: Path = self.ssh_dir / 'salt_conf_ed25519'
-        self.salt_conf_pubkey: Path = self.ssh_dir / 'salt_conf_ed25519.pub'
-        # Key pair to sync shared file
-        self.sshfs_privkey: Path = self.ssh_dir / 'sshfs_ed25519'
-        self.sshfs_pubkey: Path = self.ssh_dir / 'sshfs_ed25519.pub'
-
-        self._make_dirs()
-        self._ensure_keys()
-
-    def _make_dirs(self) -> None:
-        if not self.gpg_dir.exists():
-            logger.info('Creating directory for GPG keys: %s', self.gpg_dir)
-            self.gpg_dir.mkdir(parents=True)
-        self.gpg_dir.chmod(self.GPG_DIR_MODE)
-        if not self.ssh_dir.exists():
-            logger.info('Creating directory for SSH client files: %s', self.ssh_dir)
-            self.ssh_dir.mkdir(parents=True)
-        self.ssh_dir.chmod(self.SSH_DIR_MODE)
-
-    def _ensure_keys(self) -> None:
-        ensure_ssh_key(self.salt_conf_privkey)
-        ensure_ssh_key(self.sshfs_privkey)
-
-
-HIERARHY = Hierarhy()
+def initialize(opts: dict, *, engine: bool = False) -> None:
+    """Load the active configuration once Salt has populated the extension's __opts__."""
+    global SETTINGS
+    SETTINGS = Settings(**bridge_options(opts))
+    if engine:
+        # Agent, Delator and Job Runner authenticate independently with the same keys.
+        with locked(SETTINGS.var_dir):
+            for directory in (SETTINGS.var_dir / 'gpg', SETTINGS.ssh_dir):
+                if not directory.exists():
+                    logger.info('Creating directory for keys: %s', directory)
+                    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+                directory.chmod(0o700)
+            ensure_ssh_key(SETTINGS.ssh_key('salt_conf'))
+            ensure_ssh_key(SETTINGS.ssh_key('sshfs'))

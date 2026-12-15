@@ -14,6 +14,7 @@ from salt.key import Key  # type: ignore
 from salt.minion import SaltException  # type: ignore
 from salt.utils.args import condition_input  # type: ignore
 from salt.utils.minions import CkMinions  # type: ignore
+from salt.utils.network import ip_bracket  # type: ignore
 from saltbox_bridge_messages import SaltKeyStatusType, SaltTgtType
 
 LOGGER = logging.getLogger(__name__)
@@ -50,9 +51,9 @@ class SaltConnector:
         with Path(self.salt_opts['cachedir']).joinpath('.root_key').open('r') as key_f:
             self.key = key_f.read()
 
-        self.master_port = salt_opts.get('ret_port', '4506')
-        self.master_uri = f'tcp://localhost:{self.master_port}'
-        self.channel = ReqChannel.factory(self.salt_opts, crypt='clear', master_uri=self.master_uri)
+        # Match Salt LocalClient. The TCP transport requires a numeric address.
+        master_uri = f'tcp://{ip_bracket(salt_opts["interface"])}:{salt_opts["ret_port"]}'
+        self.channel = ReqChannel.factory(self.salt_opts, crypt='clear', master_uri=master_uri)
 
     async def publish_job_via_zeromq(
         self, *, jid: str, tgt: str, tgt_type: SaltTgtType, fun: str, fun_args: list[Any], fun_kwargs: dict[Any, Any]

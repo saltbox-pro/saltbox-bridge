@@ -23,7 +23,7 @@ from typing import Any
 import salt.config  # type: ignore[import-untyped]
 from salt.exceptions import SaltNoMinionsFound  # type: ignore
 
-from saltbox_bridge.config import SETTINGS, configure_logging
+from saltbox_bridge import config
 from saltbox_bridge.redis import get_redis_client
 from saltbox_bridge.utils.compat import get_saltbox_master_id
 from saltbox_bridge.utils.core_connector import CoreConnector
@@ -52,7 +52,9 @@ class JobRunner:
 
         while True:
             jobs_data: list[bytes] = []
-            first_job = await self.redis_client.blpop(self.jobs_to_create_list_name, timeout=SETTINGS.runner_wait_time)
+            first_job = await self.redis_client.blpop(
+                self.jobs_to_create_list_name, timeout=config.SETTINGS.runner_wait_time
+            )
 
             if not first_job:
                 continue
@@ -60,9 +62,9 @@ class JobRunner:
             _, first_payload = first_job
             jobs_data.append(first_payload)
 
-            if SETTINGS.runner_batch_size > 1:
+            if config.SETTINGS.runner_batch_size > 1:
                 extra_jobs: list[bytes] | None = await self.redis_client.lpop(
-                    self.jobs_to_create_list_name, SETTINGS.runner_batch_size - 1
+                    self.jobs_to_create_list_name, config.SETTINGS.runner_batch_size - 1
                 )
 
                 if extra_jobs:
@@ -87,7 +89,7 @@ class JobRunner:
             job_data.setdefault('retries', 0)
             job_data['retries'] += 1
 
-            if job_data['retries'] > SETTINGS.runner_max_retries_to_run_job:
+            if job_data['retries'] > config.SETTINGS.runner_max_retries_to_run_job:
                 error_type: str = 'unknown'
 
                 if isinstance(result.exc, SaltNoMinionsFound):
@@ -113,7 +115,8 @@ class JobRunner:
 async def _async_start(salt_opts: dict | None) -> None:
     if salt_opts is None:
         salt_opts = salt.config.client_config('/etc/salt/master')
-    configure_logging(format=f'{salt_opts["log_fmt_console"]} (Bridge Job Runner)')
+    await asyncio.to_thread(config.initialize, salt_opts, engine=True)
+    config.configure_logging(format=f'{salt_opts["log_fmt_console"]} (Bridge Job Runner)')
     job_runner = JobRunner(salt_opts=salt_opts)
     await job_runner.start()
 

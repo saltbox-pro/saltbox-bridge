@@ -24,7 +24,7 @@ import salt.config  # type: ignore[import-untyped]
 from redis import exceptions as redis_exceptions
 from salt.utils.event import get_master_event  # type: ignore[import-untyped]
 
-from saltbox_bridge.config import SETTINGS, configure_logging
+from saltbox_bridge import config
 from saltbox_bridge.redis import get_redis_client
 from saltbox_bridge.utils.compat import get_saltbox_master_id
 from saltbox_bridge.utils.core_connector import CoreConnector
@@ -44,13 +44,12 @@ class SaltBridge:
     async def start(self) -> None:
 
         with get_master_event(self.salt_opts, self.salt_opts['sock_dir'], listen=True) as event_bus:
-
             connection_task = asyncio.create_task(self.core_connector.wait_success_connection())
 
             while True:
                 event = await asyncio.get_event_loop().run_in_executor(
                     event_bus.io_loop,
-                    lambda: event_bus.get_event(full=True, no_block=False, wait=SETTINGS.delator_wait_time),
+                    lambda: event_bus.get_event(full=True, no_block=False, wait=config.SETTINGS.delator_wait_time),
                 )
 
                 is_core_connected = self._is_core_connected(connection_task)
@@ -110,7 +109,8 @@ class SaltBridge:
 async def _async_start(salt_opts: dict | None) -> None:
     if salt_opts is None:
         salt_opts = salt.config.client_config('/etc/salt/master')
-    configure_logging(format=f'{salt_opts["log_fmt_console"]} (Bridge Delator)')
+    await asyncio.to_thread(config.initialize, salt_opts, engine=True)
+    config.configure_logging(format=f'{salt_opts["log_fmt_console"]} (Bridge Delator)')
     salt_bridge = SaltBridge(salt_opts=salt_opts)
     await salt_bridge.start()
 

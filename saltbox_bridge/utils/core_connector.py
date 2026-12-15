@@ -14,7 +14,7 @@ from saltbox_bridge_messages import (
     SshPubKeyModel,
 )
 
-from saltbox_bridge.config import HIERARHY
+from saltbox_bridge import config
 from saltbox_bridge.event_bus.faststream_redis import get_faststream_broker
 from saltbox_bridge.event_bus.middlewares import MastersAuthMiddleware
 from saltbox_bridge.exceptions import CoreConnectionTimeoutError
@@ -72,8 +72,8 @@ class CoreConnector:
             return await response.decode() if response else None
 
     def _make_auth_req_message(self) -> BridgeAuthRequest:
-        sshfs_pubkey = HIERARHY.sshfs_pubkey.open().read().strip()
-        salt_conf_pubkey = HIERARHY.salt_conf_pubkey.open().read().strip()
+        sshfs_pubkey = config.SETTINGS.ssh_key('sshfs', public=True).read_text(encoding='utf-8').strip()
+        salt_conf_pubkey = config.SETTINGS.ssh_key('salt_conf', public=True).read_text(encoding='utf-8').strip()
         return BridgeAuthRequest(
             master=self.master_id,
             salt_conf_pubkey=SshPubKeyModel.from_str(salt_conf_pubkey),

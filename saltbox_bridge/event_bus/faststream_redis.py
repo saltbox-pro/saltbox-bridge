@@ -11,16 +11,16 @@ from faststream.broker.types import BrokerMiddleware
 from faststream.redis import RedisBroker, RedisRouter
 from faststream.security import SASLPlaintext
 
-from saltbox_bridge.config import SETTINGS, FaststreamRedisConf
+from saltbox_bridge import config
 
 
 def get_faststream_broker(
-    redis_conf: FaststreamRedisConf | None = None,
+    redis_conf: config.FaststreamRedisConf | None = None,
     middlewares: list[BrokerMiddleware] | None = None,
     logger: logging.Logger | None = None,
 ) -> RedisBroker:
     if redis_conf is None:
-        redis_conf = SETTINGS.faststream_redis_conf
+        redis_conf = config.SETTINGS.faststream_redis_conf
 
     if redis_conf.url.startswith('rediss:'):
         ssl_context = ssl.SSLContext(ssl.PROTOCOL_TLS)
@@ -50,7 +50,7 @@ def get_faststream_broker(
 
 def get_faststream_app(
     routers: list[RedisRouter],
-    redis_conf: FaststreamRedisConf | None = None,
+    redis_conf: config.FaststreamRedisConf | None = None,
     middlewares: list[BrokerMiddleware] | None = None,
     broker: RedisBroker | None = None,
     logger: logging.Logger | None = None,

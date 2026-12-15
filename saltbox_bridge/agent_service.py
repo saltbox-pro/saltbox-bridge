@@ -24,10 +24,9 @@ import salt.config  # type: ignore[import-untyped]
 from faststream import ContextRepo
 from saltbox_bridge_messages import BridgeMessageBase
 
-from saltbox_bridge.config import SETTINGS, configure_logging
-from saltbox_bridge.configuration_control import confirm_restart
+from saltbox_bridge import config
 from saltbox_bridge.event_bus.faststream_redis import get_faststream_app
-from saltbox_bridge.event_bus.middlewares import MastersAuthMiddleware
+from saltbox_bridge.event_bus.middlewares import MastersAuthMiddleware, RestartAfterReply
 from saltbox_bridge.event_bus.router import build_router
 from saltbox_bridge.redis import get_redis_client
 from saltbox_bridge.utils.compat import get_saltbox_master_id
@@ -53,7 +52,8 @@ async def notify_configuration_ready(connector: CoreConnector) -> None:
 async def _async_start(salt_opts: dict | None) -> None:
     if salt_opts is None:
         salt_opts = salt.config.client_config('/etc/salt/master')
-    configure_logging(format=f'{salt_opts["log_fmt_console"]} (Bridge Agent)')
+    await asyncio.to_thread(config.initialize, salt_opts, engine=True)
+    config.configure_logging(format=f'{salt_opts["log_fmt_console"]} (Bridge Agent)')
 
     salt_master = get_saltbox_master_id(opts=salt_opts)
     core_connector = CoreConnector(master_id=salt_master)
@@ -64,7 +64,6 @@ async def _async_start(salt_opts: dict | None) -> None:
 
     async def notify_when_ready() -> None:
         await ready.wait()
-        await asyncio.to_thread(confirm_restart)
         await notify_configuration_ready(core_connector)
 
     @asynccontextmanager
@@ -93,15 +92,15 @@ async def _async_start(salt_opts: dict | None) -> None:
     router = build_router(salt_master)
     app = get_faststream_app(
         routers=[router],
-        redis_conf=SETTINGS.faststream_redis_conf,
+        redis_conf=config.SETTINGS.faststream_redis_conf,
         lifespan=lifespan,
         logger=logging.getLogger(f'{__name__}.faststream'),
-        middlewares=[MastersAuthMiddleware],
+        middlewares=[MastersAuthMiddleware, RestartAfterReply],
     )
 
     app.after_startup(ready.set)
     await salt_caller.sync_saltbox()
-    await app.run(sleep_time=SETTINGS.faststream_app_sleep_time)
+    await app.run(sleep_time=config.SETTINGS.faststream_app_sleep_time)
 
 
 def start(
