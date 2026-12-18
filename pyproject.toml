@@ -67,9 +67,20 @@ exclude_gitignore = true
 [tool.ruff]
 target-version = "py310"
 line-length = 120
-include = ["engines/**", "saltbox_bridge/**"]
+include = [
+  "engines/**",
+  "saltbox_bridge/**",
+  "master/salt_local/_modules/**",
+]
+exclude = [
+  "master/salt_local/**/ini_manage.py",  # SaltStack module fork
+]
 respect-gitignore = true
 unsafe-fixes = false
+
+[tool.ruff.per-file-target-version]
+# Modules to be executed on minions
+"master/salt_local/_modules/**" = "py37"
 
 [tool.ruff.format]
 quote-style = "single"
@@ -131,6 +142,7 @@ convention = "google"
   "mutable-class-default",
   "true-false-comparison",
 ]
+"master/salt_local/_modules/**" = [ "S", ]
 "**/__init__.py" = ["missing-required-import"]
 
 [tool.ruff.lint.isort]

@@ -12,17 +12,18 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Requires python>=3.7 :'=
+# Requires python>=3.7 (for elder minions)
 
 
 from __future__ import annotations
 
 import logging
+import os
 import shutil
 import subprocess
 import sys
 from collections.abc import Generator
-from functools import lru_cache
+from pathlib import Path
 
 if sys.version_info >= (3, 9):
     from collections.abc import Iterable
@@ -43,10 +44,10 @@ from salt.exceptions import (  # type: ignore[import-untyped]
 logger = logging.getLogger(__name__)
 
 __grains__: dict[str, Any]
-__salt__: dict[str, Any]
 
 
 class InventoryAgentEnum(Enum):
+    GLPI = 'glpi'
     FI = 'fusioninventory'
     OCS = 'ocsinventory'
 
@@ -96,9 +97,9 @@ class TransformationBase:
     In base class it is possible to transform data for any agent including selective
     operations due to TransformationBase.agent. Subclasses are selective to its' agents.
     """
-    _NON_CATEGORY_FIELDS: ClassVar = {'InputData', 'agent', 'process'}
+    _NON_CATEGORY_FIELDS: ClassVar = {'InputData', 'agent', 'process', 'load', 'get_fields'}
 
-    def __init_subclass__(cls, **kwargs):
+    def __init_subclass__(cls, **kwargs: dict[str, Any]) -> None:
         super().__init_subclass__(**kwargs)
         # Check names of transform methods to match category
         for member in dir(cls):
@@ -110,10 +111,26 @@ class TransformationBase:
     # To use in base class for "if-based polymorphism"
     agent: InventoryAgentEnum
 
-    @classmethod
-    def process(cls, category: str, data) -> dict[str, Any]:
-        fun = getattr(cls, category, cls._data_to_dict)
-        return fun(data)
+    def __init__(self) -> None:
+        self._sections: dict[str, list[ElementTree.Element]] = {}
+
+    def load(self, content: ElementTree.Element) -> None:
+        self._sections = {}
+        for section in content:
+            self._sections.setdefault(section.tag.lower(), []).append(section)
+
+    def get_fields(self, category: str) -> list[dict[str, str]]:
+        return [
+            {child.tag.lower(): child.text or '' for child in section}
+            for section in self._sections.get(category, [])
+        ]
+
+    def process(self, category: str) -> list[dict[str, Any]]:
+        fun = getattr(self, category, self._data_to_dict)
+        return [
+            fun([Field(name=child.tag.lower(), value=child.text or '') for child in section])
+            for section in self._sections.get(category, [])
+        ]
 
     @staticmethod
     def _data_to_dict(data: InputData) -> dict[str, Any]:
@@ -244,6 +261,50 @@ class FusionAgentTransformations(TransformationBase):
         return result
 
 
+class GlpiAgentTransformations(FusionAgentTransformations):
+    agent = InventoryAgentEnum.GLPI
+
+    _ARCH_ALIASES: ClassVar[dict[str, str]] = {
+        '64-bit': 'x86_64',
+        '32-bit': 'x86',
+        'amd64': 'x86_64',
+        'x64': 'x86_64',
+        'x86_64': 'x86_64',
+        'x86': 'x86',
+    }
+
+    def _os_info(self) -> dict[str, str]:
+        sections = self.get_fields('operatingsystem')
+        return sections[0] if sections else {}
+
+    def hardware(self, data: TransformationBase.InputData) -> dict[str, Any]:
+        result = self._data_to_dict(data)
+        os_info = self._os_info()
+        if os_info:
+            osname = os_info.get('full_name') or os_info.get('name')
+            osversion = os_info.get('version') or os_info.get('kernel_version')
+            if osname and not result.get('osname'):
+                result['osname'] = osname
+            if osversion and not result.get('osversion'):
+                result['osversion'] = osversion
+        return result
+
+    def cpus(self, data: TransformationBase.InputData) -> dict[str, Any]:
+        result = super().cpus(data)
+        if not result.get('cpuarch'):
+            arch = self._os_info().get('arch') or globals().get('__grains__', {}).get('cpuarch')
+            if arch:
+                result['cpuarch'] = self._ARCH_ALIASES.get(arch.lower(), arch)
+        return result
+
+    @classmethod
+    def local_users(cls, data: TransformationBase.InputData) -> dict[str, Any]:
+        result = super().local_users(data)
+        if not result.get('login') and result.get('name'):
+            result['login'] = result['name']
+        return result
+
+
 def _validate_categories(categories: Iterable[str]) -> Iterable[str]:
     for cat in categories:
         if cat not in CATEGORIES:
@@ -252,15 +313,11 @@ def _validate_categories(categories: Iterable[str]) -> Iterable[str]:
     return categories
 
 
-def _element_to_dict(elem: ElementTree.Element, category: str) -> dict[str, Any]:
-    data = [Field(name=child.tag.lower(), value=child.text or '') for child in elem]
-    ia = _lookup_inventory_agent()
-    return ia.transformations.process(category=category, data=data)
-
-
-def _inventory_to_dict(data: str, categories: Iterable[str] = CATEGORIES) -> dict[str, Any]:
-    parsed: dict[str, Any] = {}
-
+def _inventory_to_dict(
+    data: str,
+    transformations: type[TransformationBase],
+    categories: Iterable[str] = CATEGORIES,
+) -> dict[str, Any]:
     try:
         root = ElementTree.fromstring(data)
     except ElementTree.ParseError as err:
@@ -272,13 +329,9 @@ def _inventory_to_dict(data: str, categories: Iterable[str] = CATEGORIES) -> dic
         msg = f'Not found {xpath} tag in agent output'
         raise SaltException(msg)
 
-    for category in categories:
-        parsed[category] = [
-            _element_to_dict(s, category)
-            for s in content.findall(category.upper())
-        ]
-
-    return parsed
+    tx = transformations()
+    tx.load(content)
+    return {category: tx.process(category) for category in categories}
 
 
 class InventoryAgent:
@@ -288,44 +341,120 @@ class InventoryAgent:
         bin: str,
         inventory_args: list[str],
         transformations: type[TransformationBase],
+        cwd: Path | None = None,
+        env: dict[str, str] | None = None,
     ) -> None:
         self.name = name
         self.bin = bin
         self.inventory_args = inventory_args
         self.transformations = transformations
+        self.cwd = cwd
+        self.env = env
         self.inventory_cmd = self.bin, *self.inventory_args
 
 
-def _get_known_agents() -> list[InventoryAgent]:
-    kernel = __grains__['kernel'].lower()
+def _windows_program_dirs() -> list[Path]:
+    program_dirs = dict.fromkeys(
+        os.environ.get(key) for key in ('ProgramFiles', 'ProgramW6432', 'ProgramFiles(x86)')
+    )
+    return [Path(directory) for directory in program_dirs if directory]
 
-    if kernel == 'windows':
-        prog_files = __salt__['cmd.shell']('echo %ProgramFiles%')
-        fi_bin = rf'{prog_files}\FusionInventory-Agent\fusioninventory-agent.bat'
-    else:
-        fi_bin = 'fusioninventory-agent'
 
-    agents = [
-        InventoryAgent(
-            name=InventoryAgentEnum.FI,
-            bin=fi_bin,
-            inventory_args=['--scan-homedirs', '--local', '-'],
-            transformations=FusionAgentTransformations
-        ),
-    ]
-    if kernel != 'windows':
+def _with_bin_dir_in_path(bin_dir: Path) -> dict[str, str]:
+    env = os.environ.copy()
+    env['PATH'] = os.pathsep.join(part for part in (str(bin_dir), env.get('PATH', '')) if part)
+    return env
+
+
+def _glpi_windows_agents_lookup() -> list[InventoryAgent]:
+    candidates: list[Path] = []
+    for program_dir in _windows_program_dirs():
+        bin_dir = program_dir / 'GLPI-Agent' / 'perl' / 'bin'
+        if not (bin_dir / 'glpi-inventory').is_file():
+            continue
+        for exe_name in ('glpi-agent.exe', 'perl.exe'):
+            exe = bin_dir / exe_name
+            if exe.is_file():
+                candidates.append(exe)
+                break
+
+    for exe_name in ('glpi-agent.exe', 'glpi-agent'):
+        path_exe = shutil.which(exe_name)
+        if path_exe:
+            path_bin = Path(path_exe)
+            if (path_bin.parent / 'glpi-inventory').is_file():
+                candidates.append(path_bin)
+                break
+
+    agents: list[InventoryAgent] = []
+    seen: set[Path] = set()
+    for exe in candidates:
+        bin_dir = exe.parent
+        if bin_dir in seen:
+            continue
+        seen.add(bin_dir)
         agents.append(
             InventoryAgent(
-                name=InventoryAgentEnum.OCS,
-                bin='ocsinventory-agent',
-                inventory_args=['--scan-homedirs', '--stdout'],
-                transformations=OcsTransformations,
-            ),
+                name=InventoryAgentEnum.GLPI,
+                bin=str(exe),
+                inventory_args=[str(bin_dir / 'glpi-inventory'), '--scan-homedirs'],
+                transformations=GlpiAgentTransformations,
+                env=_with_bin_dir_in_path(bin_dir),
+            )
         )
     return agents
 
 
-@lru_cache(maxsize=None)
+def _fusioninventory_windows_agents_lookup() -> list[InventoryAgent]:
+    agents: list[InventoryAgent] = []
+    for program_dir in _windows_program_dirs():
+        bin_dir = program_dir / 'FusionInventory-Agent' / 'perl' / 'bin'
+        script = bin_dir / 'fusioninventory-inventory'
+        exe = bin_dir / 'perl.exe'
+        if script.is_file() and exe.is_file():
+            agents.append(
+                InventoryAgent(
+                    name=InventoryAgentEnum.FI,
+                    bin=str(exe),
+                    # FusionInventory 2.6 resolves ../agent in @INC relative to cwd
+                    inventory_args=[script.name, '--scan-homedirs'],
+                    transformations=FusionAgentTransformations,
+                    cwd=bin_dir,
+                    env=_with_bin_dir_in_path(bin_dir),
+                )
+            )
+    return agents
+
+
+def _get_known_agents() -> list[InventoryAgent]:
+    if __grains__['kernel'].lower() == 'windows':
+        return [
+            *_glpi_windows_agents_lookup(),
+            *_fusioninventory_windows_agents_lookup(),
+        ]
+
+    return [
+        InventoryAgent(
+            name=InventoryAgentEnum.GLPI,
+            bin='glpi-inventory',
+            inventory_args=['--scan-homedirs'],
+            transformations=GlpiAgentTransformations,
+        ),
+        InventoryAgent(
+            name=InventoryAgentEnum.FI,
+            bin='fusioninventory-agent',
+            inventory_args=['--scan-homedirs', '--local', '-'],
+            transformations=FusionAgentTransformations,
+        ),
+        InventoryAgent(
+            name=InventoryAgentEnum.OCS,
+            bin='ocsinventory-agent',
+            inventory_args=['--scan-homedirs', '--stdout'],
+            transformations=OcsTransformations,
+        ),
+    ]
+
+
 def _lookup_inventory_agent() -> InventoryAgent:
     known_agents = _get_known_agents()
     for agent in known_agents:
@@ -351,7 +480,7 @@ def agent_bin() -> str:
     return _lookup_inventory_agent().bin
 
 
-def get(only='', exclude='') -> dict[str, Any]:
+def get(only: str = '', exclude: str = '') -> dict[str, Any]:
     """
     Get inventory data
 
@@ -380,7 +509,13 @@ def get(only='', exclude='') -> dict[str, Any]:
 
     agent = _lookup_inventory_agent()
     try:
-        result = subprocess.run(agent.inventory_cmd, capture_output=True, check=True)
+        result = subprocess.run(
+            agent.inventory_cmd,
+            cwd=agent.cwd,
+            env=agent.env,
+            capture_output=True,
+            check=True,
+        )
     except subprocess.CalledProcessError as err:
         cmd_str = ' '.join(agent.inventory_cmd)
         logger.error('Command failed: "%s", stderr follows', cmd_str)
@@ -389,7 +524,11 @@ def get(only='', exclude='') -> dict[str, Any]:
         msg = f'Command failed: "{cmd_str}"'
         raise CommandExecutionError(msg) from None
 
-    return _inventory_to_dict(result.stdout.decode(), categories=categories)
+    return _inventory_to_dict(
+        data=result.stdout.decode(),
+        transformations=agent.transformations,
+        categories=categories,
+    )
 
 
 def available_categories() -> Iterable[str]:
@@ -409,6 +548,5 @@ if __name__ == '__main__':
         __grains__ = {
             'kernel': 'Linux'
         }
-        __salt__ = {}
 
     print(json.dumps(get(), indent=4))
