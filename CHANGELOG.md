@@ -11,6 +11,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Notify Core once when Bridge is ready at startup. On request, report running
   and saved controller settings and the overrides managed by Salt.Box.
+- Save Salt Master and Bridge overrides together in
+  `/etc/salt/master.d/zzz-saltbox-managed.conf`. Administrators can apply them
+  immediately or later by requesting a Salt Master restart from Salt.Box.
+  If Salt Master fails to start, restore the configuration manually over SSH.
+  Bridge does not roll back changes automatically.
 - SaltStack formula in `formula/` for deploying Salt.Box Bridge on an existing
   Salt Master via `salt-call`. Variables are read from `formula/vars.yaml` and
   can be overridden via pillar or a custom `vars_file`. The formula checks for
