@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import hashlib
 import logging
 from copy import deepcopy
 from glob import glob
@@ -102,24 +101,17 @@ class Sources:
 
 
 def select_values(
-    opts: dict[str, Any], settings: object, log_level: str | None = None, custom: dict[str, str | None] | None = None
+    opts: dict[str, Any], settings: config.Settings, custom: dict[str, str | None] | None = None
 ) -> ConfigurationValues:
     salt_values = {key: opts[key] for key in SaltOptions.__annotations__ if key in opts}
-    bridge_values = {
-        key: getattr(settings, key)
-        for key in BridgeOptions.__annotations__
-        if key != 'log_level' and hasattr(settings, key)
-    }
-    if log_level is not None:
-        bridge_values['log_level'] = log_level
+    bridge_values = {key: getattr(settings, key) for key in BridgeOptions.__annotations__ if hasattr(settings, key)}
     return ConfigurationValues.model_validate({'salt': salt_values, 'bridge': bridge_values, 'custom': custom or {}})
 
 
 def saved_values(effective: dict, owned: dict) -> tuple[ConfigurationValues, config.Settings]:
-    bridge = managed.bridge_options(effective)
-    settings = config.Settings(**bridge)
+    settings = config.Settings(**managed.bridge_options(effective))
     custom = tracked_values(custom_options(owned), effective)
-    return select_values(effective, settings, bridge.get('log_level'), custom), settings
+    return select_values(effective, settings, custom), settings
 
 
 def snapshot(opts: dict, sources: Sources) -> ControllerConfiguration:
@@ -127,16 +119,22 @@ def snapshot(opts: dict, sources: Sources) -> ControllerConfiguration:
     running = select_values(
         opts,
         config.SETTINGS,
-        config.SETTINGS.log_level,
         tracked_values(startup_options(managed.SALT_FILE, opts.get('pidfile', '')), opts, running=True),
     )
-    saved, _ = saved_values(effective, sources.files.get(managed.SALT_FILE, {}))
+    owned = sources.files.get(managed.SALT_FILE, {})
+    saved, _ = saved_values(effective, owned)
+    overrides = ConfigurationValues.model_validate(
+        {
+            'salt': {key: owned[key] for key in SaltOptions.__annotations__ if key in owned},
+            'bridge': managed.bridge_options(owned),
+            'custom': saved.custom,
+        }
+    )
     if not sources.unchanged():
         msg = 'Configuration changed during read'
         raise OSError(msg)
     return ControllerConfiguration(
-        write_protocol=2,
-        source_revision=hashlib.sha256(repr(sources.revisions).encode()).hexdigest(),
+        managed=overrides,
         catalog=option_catalog(),
         salt_version=salt.version.__version__,
         bridge_version=__version__,

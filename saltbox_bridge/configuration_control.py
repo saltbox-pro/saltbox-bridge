@@ -13,13 +13,13 @@ import redis
 from salt.config.worker_pools import get_worker_pools_config, validate_worker_pools_config  # type: ignore[import-untyped]
 from saltbox_bridge_messages import (
     MAX_LOOP_INTERVAL,
+    READ_ONLY_SALT,
     BridgeConfigurationCommandResponse,
     ConfigurationValues,
     ControllerConfiguration,
     CoreConfigurationCommandRequest,
     Result,
     decode_value,
-    fingerprint,
     public_name,
     value_kind,
 )
@@ -114,7 +114,9 @@ def check_deployment(
             check_sync(settings.sync_pillar(), name, source)
 
 
-def proposed(owned: dict, changes: ConfigurationValues) -> dict:
+def proposed(changes: ConfigurationValues) -> dict:
+    if changes.salt.keys() & READ_ONLY_SALT:
+        raise ValueError
     interval = changes.salt.get('loop_interval', 1)
     if (
         type(interval) is not int
@@ -123,17 +125,14 @@ def proposed(owned: dict, changes: ConfigurationValues) -> dict:
         or changes.bridge.get('delator_wait_time', 1) < 1
     ):
         raise ValueError
-    values = {**owned, **changes.salt}
+    values: dict[str, Any] = dict(changes.salt)
     if changes.bridge:
-        values[managed.BRIDGE_SECTION] = {**managed.bridge_options(owned), **changes.bridge}
+        values[managed.BRIDGE_SECTION] = dict(changes.bridge)
     for name, encoded in changes.custom.items():
         if name == managed.BRIDGE_SECTION:
             raise ValueError
         if encoded is None:
-            if name not in owned:
-                raise ValueError
-            del values[name]
-            continue
+            raise ValueError
         if not public_name(name):
             raise ValueError
         item = decode_value(encoded)
@@ -147,9 +146,11 @@ def proposed(owned: dict, changes: ConfigurationValues) -> dict:
 def prepare(
     cmd: CoreConfigurationCommandRequest, opts: dict, current: ControllerConfiguration, sources: Sources
 ) -> tuple[dict, ConfigurationValues]:
-    candidate = proposed(sources.files.get(managed.SALT_FILE, {}), cmd.changes)
+    if current.managed.salt.keys() & READ_ONLY_SALT:
+        raise ValueError
+    candidate = proposed(cmd.managed)
     effective = sources.effective(Path(opts['conf_file']), candidate)
-    if 'environment' in effective and (cmd.action != 'save' or cmd.changes.custom.keys() & {'environment', 'saltenv'}):
+    if 'environment' in effective and (cmd.action != 'save' or cmd.managed.custom.keys() & {'environment', 'saltenv'}):
         # Salt 3008 derives the legacy alias from saltenv, or saltenv from the alias.
         active = effective['saltenv'] if effective['saltenv'] is not None else effective['environment']
         if any(candidate[key] != active for key in ('environment', 'saltenv') if key in candidate):
@@ -158,9 +159,15 @@ def prepare(
     if pools is not None:
         validate_worker_pools_config({**effective, 'worker_pools': pools})
     saved, settings = saved_values(effective, candidate)
-    expected = current.saved.with_changes(cmd.changes)
-    if saved != expected:
-        # A partial mapping in master.d can also shadow unrelated settings from master.
+    for section in ('salt', 'bridge', 'custom'):
+        actual = getattr(saved, section)
+        if any(key not in actual or actual[key] != value for key, value in getattr(cmd.managed, section).items()):
+            raise ValueError
+    # A nested section in master.d must not mask unrelated inherited Bridge settings.
+    for key, value in current.saved.bridge.items():
+        if key not in cmd.managed.bridge and key not in current.managed.bridge and saved.bridge.get(key) != value:
+            raise ValueError
+    if saved.salt.get('publish_port') is not None and saved.salt['publish_port'] == saved.salt.get('ret_port'):
         raise ValueError
     check_deployment(saved, current, cmd.action, settings)
     return candidate, saved
@@ -208,7 +215,7 @@ def prior_result(record: dict, cmd: CoreConfigurationCommandRequest, opts: dict)
         write(managed.ROOT / 'current', record)
     if record.get('operation') == operation:
         return cast(Result, record['result'])
-    return 'unknown' if cmd.action == 'status' else None
+    return None
 
 
 def execute(
@@ -220,7 +227,7 @@ def execute(
     # otherwise mistake a pending deletion on disk for an applied change.
     record['instance'] = managed.instance(opts['pidfile'])
     record['active_custom'] = current.running.custom
-    if fingerprint(current) != cmd.expected:
+    if cmd.action == 'apply' and current.managed != cmd.managed:
         return 'conflict'
     # Reserve the UUID under the lock before any side effects. An interrupted write
     # must leave a terminal receipt, never permission to repeat or restart.
@@ -235,13 +242,15 @@ def execute(
         if not managed.save(opts, candidate, sources.unchanged):
             return 'conflict'
         updated = reply.snapshot = snapshot(opts, Sources())
-        if updated.saved != expected:
+        if updated.saved != expected or updated.managed != cmd.managed:
             return 'conflict'
-    return 'saved' if cmd.action == 'save' else 'restarting'
+    if cmd.action == 'save' or (reply.snapshot and reply.snapshot.is_applied()):
+        return 'saved'
+    return 'restarting'
 
 
 def new_receipt(cmd: CoreConfigurationCommandRequest, current: dict, now: float) -> dict[str, Any]:
-    # Core owns the journal. Keep only results of commands still eligible for redelivery.
+    # Keep only results of commands still eligible for redelivery.
     recent = dict(current.get('recent', {}))
     if current:
         recent[current['operation']] = (current.get('issued', now), current['result'])
@@ -290,6 +299,7 @@ def handle(
                 reply.snapshot = None
             # Even a failed first read must consume the UUID and preserve the active overrides.
             write(root / 'current', {**record, 'result': reply.result})
+            logger.info('Configuration operation %s: %s', cmd.operation_id, reply.result)
             if reply.result == 'restarting':
                 return RestartReceipt.model_validate(reply.model_dump())
     except Exception as exc:

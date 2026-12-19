@@ -21,7 +21,8 @@ def test_read_only_snapshot(tmp_path, settings):
     expected = {'expire': None, 'sshfs_sync_on': False, 'log_level': 'INFO'}
     assert expected.items() <= reply.configuration.running.bridge.items()
     assert reply.configuration.saved.salt['loop_interval'] == 120
-    assert 'log_level' not in reply.configuration.saved.bridge
+    assert reply.configuration.saved.bridge['log_level'] == 'INFO'
+    assert 'log_level' not in reply.configuration.managed.bridge
 
 
 def test_include_precedence_matches_salt(tmp_path, settings):
@@ -117,7 +118,7 @@ def test_additional_override_save_load_and_remove(tmp_path, monkeypatch, setting
     from time import time
     from uuid import uuid4
 
-    from saltbox_bridge_messages import ConfigurationValues, CoreConfigurationCommandRequest, fingerprint
+    from saltbox_bridge_messages import ConfigurationValues, CoreConfigurationCommandRequest
 
     from saltbox_bridge import configuration_control, managed
     from saltbox_bridge.additional_options import startup_options
@@ -133,29 +134,27 @@ def test_additional_override_save_load_and_remove(tmp_path, monkeypatch, setting
     monkeypatch.setattr(managed, 'ROOT', root)
     opts = salt.config.master_config(str(main), exit_on_config_errors=True)
 
-    def send(changes, expected=None):
+    def send(changes):
         command = CoreConfigurationCommandRequest(
             master='test',
             operation_id=uuid4(),
             nonce=uuid4(),
             issued=int(time()),
             action='save',
-            expected=expected or fingerprint(snapshot(opts, Sources())),
-            changes=ConfigurationValues(salt={}, bridge={}, custom=changes),
+            managed=ConfigurationValues(salt={}, bridge={}, custom=changes),
         )
         return configuration_control.handle(command, 'test', opts).result
 
     data = {'state_output_diff': 'true', 'test_extension': '{"a":[1,"two",false]}', 'test_unset': 'null'}
     original = snapshot(opts, Sources())
-    assert original.source_revision
+    assert not original.managed.custom
     external = includes / 'local.conf'
     external.write_text('state_output_diff: true\nsecret: private-marker\n')
     updated = snapshot(opts, Sources())
     assert updated.saved == original.saved
-    assert updated.source_revision != original.source_revision
+    assert updated.managed == original.managed
     assert 'private-marker' not in updated.model_dump_json()
-    assert send({'state_output_diff': 'false'}, fingerprint(original)) == 'conflict'
-    assert not managed.overrides(managed.SALT_FILE)
+    assert send({'state_output_diff': 'false'}) == 'saved'
     external.write_text('state_output_diff: false\n')
     assert send(data) == 'saved'
     pending = snapshot(opts, Sources())
@@ -167,19 +166,18 @@ def test_additional_override_save_load_and_remove(tmp_path, monkeypatch, setting
     startup_options.cache_clear()
     opts = salt.config.master_config(str(main), exit_on_config_errors=True)
     assert snapshot(opts, Sources()).running.custom == data
-    assert send({'test_unset': None}) == 'saved'
+    assert send({k: v for k, v in data.items() if k != 'test_unset'}) == 'saved'
     assert 'test_unset' not in managed.overrides(managed.SALT_FILE)
-    assert send({'state_output_diff': None, 'test_extension': None}) == 'saved'
+    assert send({}) == 'saved'
     assert snapshot(opts, Sources()).running.custom == data
     # A rejected command must preserve the overrides active before the deletion.
-    expected = fingerprint(snapshot(opts, Sources()))
     with monkeypatch.context() as patch:
 
         def invalid_snapshot(*args):
             raise ValueError
 
         patch.setattr(configuration_control, 'snapshot', invalid_snapshot)
-        assert send({'other_option': 'true'}, expected) == 'invalid'
+        assert send({'other_option': 'true'}) == 'invalid'
     startup_options.cache_clear()
     # A pending deletion must survive an engine restart as well.
     assert snapshot(opts, Sources()).running.custom == data

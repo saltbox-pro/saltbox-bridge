@@ -39,7 +39,6 @@ class SaltBridge:
         self.master_id = get_saltbox_master_id(opts=self.salt_opts)
         self.core_connector = CoreConnector(master_id=self.master_id)
         self.local_buffer: list[dict] = []
-        self.background_tasks: set[asyncio.Task] = set()
 
     async def start(self) -> None:
 
@@ -57,19 +56,19 @@ class SaltBridge:
                 if is_core_connected and self.local_buffer:
                     await self._send_from_local_buffer()
 
-                if not event:
+                if not event or event['tag'] == 'salt/presence/change':
                     continue
 
                 if not is_core_connected:
                     tag = event['tag']
+                    if tag == 'salt/presence/present':
+                        continue
                     msg = f'Core is not connected yet, keep event with tag {tag!r} in local_buffer'
                     LOGGER.debug(msg)
                     self.local_buffer.append({'tag': event['tag'], 'data': event['data']})
                     continue
 
-                task = asyncio.create_task(self.process(event))
-                self.background_tasks.add(task)
-                task.add_done_callback(self.background_tasks.discard)
+                await self.process(event)
 
     @staticmethod
     def _is_core_connected(connection_task: asyncio.Task) -> bool:
@@ -84,7 +83,8 @@ class SaltBridge:
         self.local_buffer = []
 
         for event in buffered_events:
-            await self._send_to_events_buffer(tag=event['tag'], data=event['data'])
+            if event['tag'] not in {'salt/presence/change', 'salt/presence/present'}:
+                await self._send_to_events_buffer(tag=event['tag'], data=event['data'])
 
     async def _send_to_events_buffer(self, tag: str, data: dict[str, Any]) -> None:
         try:
@@ -94,10 +94,13 @@ class SaltBridge:
             )
         except redis_exceptions.RedisError:
             LOGGER.exception('Redis error')
-            self.local_buffer.append({'tag': tag, 'data': data})
+            if tag != 'salt/presence/present':
+                self.local_buffer.append({'tag': tag, 'data': data})
 
     async def process(self, event: dict) -> None:
         tag = event['tag']
+        if tag == 'salt/presence/change':
+            return
         data = event['data']
 
         LOGGER.debug('%s got event with tag "%s"', __name__, tag)

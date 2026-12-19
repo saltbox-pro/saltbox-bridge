@@ -35,18 +35,15 @@ from saltbox_bridge.utils.salt_caller import SaltCaller
 from saltbox_bridge.utils.salt_connector import SaltConnector
 
 logger = logging.getLogger(__name__)
-CONFIGURATION_CHECK_INTERVAL = 300
 
 
 async def notify_configuration_ready(connector: CoreConnector) -> None:
-    while True:
-        try:
-            await connector.send_messagee(
-                message=BridgeMessageBase(master=connector.master_id), message_tag='configuration_ready'
-            )
-        except Exception:
-            logger.exception('Configuration notification failed for %s, will retry', connector.master_id)
-        await asyncio.sleep(CONFIGURATION_CHECK_INTERVAL)
+    try:
+        await connector.send_messagee(
+            message=BridgeMessageBase(master=connector.master_id), message_tag='configuration_ready'
+        )
+    except Exception as exc:
+        logger.warning('Configuration notification failed for %s (%s)', connector.master_id, type(exc).__name__)
 
 
 async def _async_start(salt_opts: dict | None) -> None:
