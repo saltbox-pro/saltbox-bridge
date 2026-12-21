@@ -149,7 +149,7 @@ def prepare(
     if current.managed.salt.keys() & READ_ONLY_SALT:
         raise ValueError
     candidate = proposed(cmd.managed)
-    effective = sources.effective(Path(opts['conf_file']), candidate)
+    effective = sources.get_effective_config(Path(opts['conf_file']), candidate)
     if 'environment' in effective and (cmd.action != 'save' or cmd.managed.custom.keys() & {'environment', 'saltenv'}):
         # Salt 3008 derives the legacy alias from saltenv, or saltenv from the alias.
         active = effective['saltenv'] if effective['saltenv'] is not None else effective['environment']
@@ -173,6 +173,14 @@ def prepare(
     return candidate, saved
 
 
+def write_receipt(record: dict[str, Any]) -> None:
+    try:
+        write(managed.ROOT / 'current', record)
+    except (OSError, ValueError, TypeError) as exc:
+        logger.error('Could not write receipt for %s (%s)', record['operation'], type(exc).__name__)
+        raise
+
+
 def restart_master(operation: str, *, published: bool) -> None:
     root = managed.ROOT
     with locked(root):
@@ -181,13 +189,13 @@ def restart_master(operation: str, *, published: bool) -> None:
         if not record or record['operation'] != operation or record['result'] != 'restarting' or record.get('sent'):
             return
         if time.time() >= record['deadline']:
-            write(path, {**record, 'result': 'unknown'})
+            write_receipt({**record, 'result': 'unknown'})
             return
         if not published:
-            write(path, {**record, 'result': 'failed'})
+            write_receipt({**record, 'result': 'failed'})
             return
         try:
-            write(path, {**record, 'sent': True})
+            write_receipt({**record, 'sent': True})
             if os.getenv('SALTBOX_CONFIGURATION_CONTAINER'):
                 os.kill(1, signal.SIGTERM)
             else:
@@ -198,7 +206,7 @@ def restart_master(operation: str, *, published: bool) -> None:
                 )
         except (OSError, subprocess.SubprocessError):
             logger.exception('Could not restart salt-master for %s', operation)
-            write(path, {**record, 'result': 'failed'})
+            write_receipt({**record, 'result': 'failed'})
 
 
 def prior_result(record: dict, cmd: CoreConfigurationCommandRequest, opts: dict) -> Result | None:
@@ -212,7 +220,7 @@ def prior_result(record: dict, cmd: CoreConfigurationCommandRequest, opts: dict)
             record['result'] = 'applied'
         else:
             return 'restarting' if record['operation'] == operation else 'blocked'
-        write(managed.ROOT / 'current', record)
+        write_receipt(record)
     if record.get('operation') == operation:
         return cast(Result, record['result'])
     return None
@@ -231,15 +239,20 @@ def execute(
         return 'conflict'
     # Reserve the UUID under the lock before any side effects. An interrupted write
     # must leave a terminal receipt, never permission to repeat or restart.
-    write(managed.ROOT / 'current', {**record, 'result': 'failed'})
+    write_receipt({**record, 'result': 'failed'})
     candidate, expected = prepare(cmd, opts, current, sources)
     reply.snapshot = None
     if cmd.action == 'apply':
-        if not sources.unchanged():
+        if not sources.is_unchanged():
             return 'conflict'
         reply.snapshot = current
     else:
-        if not managed.save(opts, candidate, sources.unchanged):
+        try:
+            saved = managed.save(opts, candidate, sources.is_unchanged)
+        except OSError as exc:
+            logger.error('Could not write configuration for %s (%s)', cmd.operation_id, type(exc).__name__)
+            return 'failed'
+        if not saved:
             return 'conflict'
         updated = reply.snapshot = snapshot(opts, Sources())
         if updated.saved != expected or updated.managed != cmd.managed:
@@ -298,7 +311,7 @@ def handle(
                 reply.result = 'failed'
                 reply.snapshot = None
             # Even a failed first read must consume the UUID and preserve the active overrides.
-            write(root / 'current', {**record, 'result': reply.result})
+            write_receipt({**record, 'result': reply.result})
             logger.info('Configuration operation %s: %s', cmd.operation_id, reply.result)
             if reply.result == 'restarting':
                 return RestartReceipt.model_validate(reply.model_dump())

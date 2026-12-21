@@ -104,7 +104,7 @@ class Settings(BaseSettings):
     def ssh_dir(self) -> Path:
         return self.var_dir / 'ssh'
 
-    def ssh_key(self, service: Literal['sshfs', 'salt_conf'], *, public: bool = False) -> Path:
+    def get_ssh_key_path(self, service: Literal['sshfs', 'salt_conf'], *, public: bool = False) -> Path:
         key = self.ssh_dir / f'{service}_ed25519'
         return key.with_suffix('.pub') if public else key
 
@@ -116,15 +116,15 @@ class Settings(BaseSettings):
             'sshfs_server': self.sshfs_server,
             'sshfs_port': self.sshfs_port,
             'sshfs_user': self.sshfs_user,
-            'sshfs_privkey': str(self.ssh_key('sshfs')),
-            'sshfs_pubkey': str(self.ssh_key('sshfs', public=True)),
+            'sshfs_privkey': str(self.get_ssh_key_path('sshfs')),
+            'sshfs_pubkey': str(self.get_ssh_key_path('sshfs', public=True)),
             'sshfs_source': f'{self.sshfs_source}/',
             'sshfs_destination': f'{self.sshfs_destination}/',
             'salt_conf_server': self.salt_conf_server,
             'salt_conf_port': self.salt_conf_port,
             'salt_conf_user': self.salt_conf_user,
-            'salt_conf_privkey': str(self.ssh_key('salt_conf')),
-            'salt_conf_pubkey': str(self.ssh_key('salt_conf', public=True)),
+            'salt_conf_privkey': str(self.get_ssh_key_path('salt_conf')),
+            'salt_conf_pubkey': str(self.get_ssh_key_path('salt_conf', public=True)),
             'salt_conf_source': f'{self.salt_conf_source}/',
             'salt_conf_destination': f'{self.salt_conf_destination}/',
             'salt_conf_custom_sync_on': self.salt_conf_custom_sync_on,
@@ -162,5 +162,5 @@ def initialize(opts: dict, *, engine: bool = False) -> None:
                     logger.info('Creating directory for keys: %s', directory)
                     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
                 directory.chmod(0o700)
-            ensure_ssh_key(SETTINGS.ssh_key('salt_conf'))
-            ensure_ssh_key(SETTINGS.ssh_key('sshfs'))
+            ensure_ssh_key(SETTINGS.get_ssh_key_path('salt_conf'))
+            ensure_ssh_key(SETTINGS.get_ssh_key_path('sshfs'))

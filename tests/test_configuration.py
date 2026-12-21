@@ -34,7 +34,7 @@ def test_include_precedence_matches_salt(tmp_path, settings):
     (tmp_path / 'extra.conf').write_text('include: nested.conf\n')
     (tmp_path / 'nested.conf').write_text('loop_interval: 90.5\npresence_events: false\n')
     expected = salt.config.master_config(str(path), exit_on_config_errors=True)
-    actual = select_values(Sources().effective(path), settings.SETTINGS)
+    actual = select_values(Sources().get_effective_config(path), settings.SETTINGS)
     assert actual == select_values(expected, settings.SETTINGS)
     assert actual.salt['loop_interval'] == pytest.approx(90.5)
     assert actual.salt['presence_events'] is False
@@ -47,13 +47,13 @@ def test_unmatched_include_matches_salt_and_detects_new_file(tmp_path, settings,
     path.write_text(f'id: test-master\ninclude: {pattern}\nloop_interval: 95\n')
     sources = Sources()
     expected = salt.config.master_config(str(path), exit_on_config_errors=True)
-    assert sources.effective(path)['loop_interval'] == expected['loop_interval'] == 95
-    assert sources.unchanged()
+    assert sources.get_effective_config(path)['loop_interval'] == expected['loop_interval'] == 95
+    assert sources.is_unchanged()
     extra = tmp_path / pattern.replace('*', 'new')
     extra.parent.mkdir(exist_ok=True)
     extra.write_text('loop_interval: 70\n')
-    assert not sources.unchanged()
-    assert Sources().effective(path)['loop_interval'] == 70
+    assert not sources.is_unchanged()
+    assert Sources().get_effective_config(path)['loop_interval'] == 70
 
 
 @pytest.mark.parametrize('pattern', ['null', "''", '[]'])
@@ -61,7 +61,7 @@ def test_empty_include_matches_salt(tmp_path, settings, pattern):
     path = tmp_path / 'master'
     path.write_text(f'id: test-master\ninclude: {pattern}\nloop_interval: 95\n')
     expected = salt.config.master_config(str(path), exit_on_config_errors=True)
-    assert Sources().effective(path)['loop_interval'] == expected['loop_interval'] == 95
+    assert Sources().get_effective_config(path)['loop_interval'] == expected['loop_interval'] == 95
 
 
 @pytest.mark.parametrize('bad', ['secret: [private-marker', 'include: master', 'loop_interval: no'])

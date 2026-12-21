@@ -72,8 +72,10 @@ class CoreConnector:
             return await response.decode() if response else None
 
     def _make_auth_req_message(self) -> BridgeAuthRequest:
-        sshfs_pubkey = config.SETTINGS.ssh_key('sshfs', public=True).read_text(encoding='utf-8').strip()
-        salt_conf_pubkey = config.SETTINGS.ssh_key('salt_conf', public=True).read_text(encoding='utf-8').strip()
+        sshfs_pubkey = config.SETTINGS.get_ssh_key_path('sshfs', public=True).read_text(encoding='utf-8').strip()
+        salt_conf_pubkey = (
+            config.SETTINGS.get_ssh_key_path('salt_conf', public=True).read_text(encoding='utf-8').strip()
+        )
         return BridgeAuthRequest(
             master=self.master_id,
             salt_conf_pubkey=SshPubKeyModel.from_str(salt_conf_pubkey),

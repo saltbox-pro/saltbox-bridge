@@ -38,7 +38,7 @@ class Sources:
         self.files: dict[Path, dict] = {}
         self.patterns: dict[str, list[str]] = {}
 
-    def unchanged(self) -> bool:
+    def is_unchanged(self) -> bool:
         return all(_revision(path) == rev for path, rev in self.revisions.items()) and all(
             sorted(glob(pattern)) == files  # noqa: PTH207 - absolute globs
             for pattern, files in self.patterns.items()
@@ -51,7 +51,7 @@ class Sources:
         # Salt merges nested lists and dictionaries in place.
         return deepcopy(self.files[path])
 
-    def matching(self, name: str, candidate: dict | None) -> list[Path]:
+    def find_matching_paths(self, name: str, candidate: dict | None) -> list[Path]:
         if name not in self.patterns:
             self.patterns[name] = sorted(glob(name))  # noqa: PTH207 - absolute globs
         paths = [Path(p) for p in self.patterns[name]]
@@ -69,7 +69,7 @@ class Sources:
             raise ValueError
         for pattern in patterns:
             name = str(parent / Path(pattern).expanduser())
-            for path in self.matching(name, candidate):
+            for path in self.find_matching_paths(name, candidate):
                 resolved = path.resolve()
                 if resolved in stack:
                     raise ValueError
@@ -81,7 +81,7 @@ class Sources:
                 salt.utils.dictupdate.update(result, values, recursive_update=True, merge_lists=True)
         return result
 
-    def effective(self, path: Path, candidate: dict | None = None) -> dict:
+    def get_effective_config(self, path: Path, candidate: dict | None = None) -> dict:
         defaults = salt.config.DEFAULT_MASTER_OPTS
         self.revisions.setdefault(path, _revision(path))
         main = self.read(path) if self.revisions[path] is not None else {}
@@ -115,7 +115,7 @@ def saved_values(effective: dict, owned: dict) -> tuple[ConfigurationValues, con
 
 
 def snapshot(opts: dict, sources: Sources) -> ControllerConfiguration:
-    effective = sources.effective(Path(opts['conf_file']))
+    effective = sources.get_effective_config(Path(opts['conf_file']))
     running = select_values(
         opts,
         config.SETTINGS,
@@ -130,7 +130,7 @@ def snapshot(opts: dict, sources: Sources) -> ControllerConfiguration:
             'custom': saved.custom,
         }
     )
-    if not sources.unchanged():
+    if not sources.is_unchanged():
         msg = 'Configuration changed during read'
         raise OSError(msg)
     return ControllerConfiguration(

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import shlex
 import signal
 import subprocess
@@ -12,6 +13,7 @@ from uuid import uuid4
 import pytest
 import redis
 import salt.config
+from pydantic import ValidationError
 from saltbox_bridge_messages import ConfigurationValues, CoreConfigurationCommandRequest
 
 from saltbox_bridge import configuration_control as control
@@ -247,16 +249,49 @@ def test_reserved_or_invalid_option(lab, name, value):
     assert not managed.SALT_FILE.exists()
 
 
-def test_disk_failure_does_not_schedule_restart(lab, monkeypatch):
+@pytest.mark.parametrize(
+    ('name', 'value', 'error'),
+    [
+        ('loop_interval', '30', 'name is reserved or invalid'),
+        ('extra_option', '[', 'value is not permitted'),
+    ],
+)
+def test_invalid_command_option_is_rejected_before_dispatch(lab, name, value, error):
+    body = lab.command.model_dump()
+    body['managed']['custom'] = {name: value}
+    with pytest.raises(ValidationError, match=error):
+        CoreConfigurationCommandRequest.model_validate(body)
+    assert not managed.SALT_FILE.exists()
+    assert not (managed.ROOT / 'current').exists()
+
+
+def test_command_size_limit_counts_all_encoded_values(lab):
+    body = lab.command.model_dump()
+    # JSON string quotes count toward the total. Each value stays below 16 KiB.
+    custom = {f'option_{i}': '"' + 'a' * 14998 + '"' for i in range(8)}
+    custom['last_option'] = '"' + 'a' * 11070 + '"'
+    body['managed']['custom'] = custom
+    assert sum(len(v.encode()) for v in custom.values()) == 128 * 1024
+    CoreConfigurationCommandRequest.model_validate(body)
+    custom['last_option'] = '"' + 'a' * 11071 + '"'
+    with pytest.raises(ValidationError, match='exceeds 128 KiB'):
+        CoreConfigurationCommandRequest.model_validate(body)
+    assert not managed.SALT_FILE.exists()
+    assert not (managed.ROOT / 'current').exists()
+
+
+def test_disk_failure_does_not_schedule_restart(lab, monkeypatch, caplog):
     def fail(*args):
         managed.SALT_FILE.write_text('partial')
-        raise OSError
+        raise OSError('private-marker')
 
     lab.command.action = 'save_apply'
     monkeypatch.setattr(managed, 'save', fail)
     reply = lab.send()
     assert reply.result == 'failed' and reply.snapshot is None
     assert managed.SALT_FILE.read_text() == 'partial'
+    assert 'private-marker' not in caplog.text
+    assert any(r.levelno == logging.ERROR and str(lab.command.operation_id) in r.message for r in caplog.records)
     assert not isinstance(reply, control.RestartReceipt)
 
 
@@ -281,7 +316,7 @@ def test_redelivery_after_transient_error_does_not_execute_again(lab, monkeypatc
 
 
 @pytest.mark.parametrize('operation', ['read', 'write'])
-def test_unavailable_receipt_is_unknown_and_does_not_restart(lab, monkeypatch, operation):
+def test_unavailable_receipt_is_unknown_and_does_not_restart(lab, monkeypatch, operation, caplog):
     lab.command.action = 'save_apply'
     with monkeypatch.context() as patch:
 
@@ -290,6 +325,11 @@ def test_unavailable_receipt_is_unknown_and_does_not_restart(lab, monkeypatch, o
 
         patch.setattr(control, operation, fail)
         assert lab.send().result == 'unknown'
+        errors = [r for r in caplog.records if r.levelno == logging.ERROR]
+        if operation == 'write':
+            assert any(lab.command.operation_id.hex in r.message for r in errors)
+        else:
+            assert not errors
         assert not managed.SALT_FILE.exists()
     lab.command.action = 'save_apply'
     lab.command.operation_id = uuid4()
@@ -439,7 +479,7 @@ def test_merge_preserves_only_managed_keys(lab):
     reply = lab.send()
     assert reply.result == 'saved'
     loaded = salt.config.master_config(str(lab.main), exit_on_config_errors=True)
-    effective = Sources().effective(lab.main)
+    effective = Sources().get_effective_config(lab.main)
     assert loaded['test_values'] == effective['test_values'] == {'other': 'keep', 'mine': 2}
     assert loaded['test_list'] == effective['test_list'] == ['first', 'second', 'third']
     assert reply.snapshot.saved.custom == lab.command.managed.custom
