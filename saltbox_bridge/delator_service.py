@@ -88,10 +88,13 @@ class SaltBridge:
 
     async def _send_to_events_buffer(self, tag: str, data: dict[str, Any]) -> None:
         try:
-            await self.redis_client.rpush(
-                f'salt-events:{self.master_id}:to_process',
-                json.dumps({'master_id': self.master_id, 'tag': tag, 'data': data}),
-            )
+            payload = json.dumps({'master_id': self.master_id, 'tag': tag, 'data': data})
+        except (TypeError, ValueError, RecursionError) as exc:
+            LOGGER.error('Cannot encode Salt event %r on %s as JSON (%s)', tag, self.master_id, type(exc).__name__)
+            return
+
+        try:
+            await self.redis_client.rpush(f'salt-events:{self.master_id}:to_process', payload)
         except redis_exceptions.RedisError:
             LOGGER.exception('Redis error')
             if tag != 'salt/presence/present':
