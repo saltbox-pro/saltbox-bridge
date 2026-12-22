@@ -14,6 +14,10 @@ from collections import OrderedDict
 __virtualname__ = "ini_file"
 
 
+def _use_native_ini(func_name):
+    return __grains__.get("saltversioninfo", (0, 0)) >= (3006, 28) and f"ini.{func_name}" in __states__
+
+
 def __virtual__():
     """
     Only load if the ini module is available
@@ -89,6 +93,11 @@ def options_present(
                 test1:
                   testkey1: 'testval121'
     """
+    if _use_native_ini("options_present"):
+        return __states__["ini.options_present"](
+            name, sections=sections, separator=separator, strict=strict, encoding=encoding, no_spaces=no_spaces
+        )
+
     ret = {
         "name": name,
         "changes": {},
@@ -152,6 +161,34 @@ def options_present(
                             {
                                 opt_to_remove: {
                                     "before": original_top_level_opts[opt_to_remove],
+                                    "after": None,
+                                }
+                            }
+                        )
+                declared_sections = {
+                    sname
+                    for sname, sbody in sections.items()
+                    if isinstance(sbody, (dict, OrderedDict))
+                }
+                for section_to_remove in set(original_sections).difference(
+                    declared_sections
+                ):
+                    if __opts__["test"]:
+                        ret["comment"] += f"Removed section {section_to_remove}.\n"
+                        ret["result"] = None
+                    else:
+                        __salt__["ini_file.remove_section"](
+                            file_name=name,
+                            section=section_to_remove,
+                            separator=separator,
+                            encoding=encoding,
+                        )
+                        changes.update(
+                            {
+                                section_to_remove: {
+                                    "before": dict(
+                                        original_sections[section_to_remove]
+                                    ),
                                     "after": None,
                                 }
                             }
@@ -281,6 +318,11 @@ def options_absent(name, sections=None, separator="=", encoding=None):
                 test1:
                   - testkey1
     """
+    if _use_native_ini("options_absent"):
+        return __states__["ini.options_absent"](
+            name, sections=sections, separator=separator, encoding=encoding
+        )
+
     ret = {
         "name": name,
         "changes": {},
@@ -400,6 +442,11 @@ def sections_present(name, sections=None, separator="=", encoding=None):
                 - section_one
                 - section_two
     """
+    if _use_native_ini("sections_present"):
+        return __states__["ini.sections_present"](
+            name, sections=sections, separator=separator, encoding=encoding
+        )
+
     ret = {
         "name": name,
         "changes": {},
@@ -490,6 +537,11 @@ def sections_absent(name, sections=None, separator="=", encoding=None):
                 - test
                 - test1
     """
+    if _use_native_ini("sections_absent"):
+        return __states__["ini.sections_absent"](
+            name, sections=sections, separator=separator, encoding=encoding
+        )
+
     ret = {
         "name": name,
         "changes": {},

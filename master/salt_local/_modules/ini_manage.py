@@ -25,6 +25,10 @@ log = logging.getLogger(__name__)
 __virtualname__ = "ini_file"
 
 
+def _use_native_ini(func_name):
+    return __grains__.get("saltversioninfo", (0, 0)) >= (3006, 28) and f"ini.{func_name}" in __salt__
+
+
 def __virtual__():
     """
     Rename to ini
@@ -99,6 +103,9 @@ def set_option(file_name, sections=None, separator="=", encoding=None, no_spaces
 
     """
 
+    if _use_native_ini("set_option"):
+        return __salt__["ini.set_option"](file_name, sections=sections, separator=separator, encoding=encoding, no_spaces=no_spaces)
+
     sections = sections or {}
     inifile = _Ini.get_ini_file(
         file_name, separator=separator, encoding=encoding, no_spaces=no_spaces
@@ -157,6 +164,9 @@ def get_option(file_name, section, option, separator="=", encoding=None):
         salt '*' ini_file.get_option /path/to/ini section_name option_name
 
     """
+
+    if _use_native_ini("get_option"):
+        return __salt__["ini.get_option"](file_name, section=section, option=option, separator=separator, encoding=encoding)
 
     inifile = _Ini.get_ini_file(file_name, separator=separator, encoding=encoding)
     if section:
@@ -218,6 +228,9 @@ def remove_option(file_name, section, option, separator="=", encoding=None):
 
     """
 
+    if _use_native_ini("remove_option"):
+        return __salt__["ini.remove_option"](file_name, section=section, option=option, separator=separator, encoding=encoding)
+
     inifile = _Ini.get_ini_file(file_name, separator=separator, encoding=encoding)
     if isinstance(inifile.get(section), (dict, OrderedDict)):
         value = inifile.get(section, {}).pop(option, None)
@@ -274,6 +287,9 @@ def get_section(file_name, section, separator="=", encoding=None):
 
     """
 
+    if _use_native_ini("get_section"):
+        return __salt__["ini.get_section"](file_name, section=section, separator=separator, encoding=encoding)
+
     inifile = _Ini.get_ini_file(file_name, separator=separator, encoding=encoding)
     ret = {}
     for key, value in inifile.get(section, {}).items():
@@ -328,6 +344,9 @@ def remove_section(file_name, section, separator="=", encoding=None):
 
     """
 
+    if _use_native_ini("remove_section"):
+        return __salt__["ini.remove_section"](file_name, section=section, separator=separator, encoding=encoding)
+
     inifile = _Ini.get_ini_file(file_name, separator=separator, encoding=encoding)
     if section in inifile:
         section = inifile.pop(section)
@@ -380,6 +399,9 @@ def get_ini(file_name, separator="=", encoding=None):
         salt '*' ini_file.get_ini /path/to/ini
 
     """
+
+    if _use_native_ini("get_ini"):
+        return __salt__["ini.get_ini"](file_name, separator=separator, encoding=encoding)
 
     def ini_odict2dict(odict):
         """
@@ -434,11 +456,20 @@ class _Section(OrderedDict):
             if com_match:
                 name = f"#comment{comment_count}"
                 self.com = com_match.group(1)
-                com_opt = com_match.group(2)
-                value = f'{self.com} {com_opt}' if com_opt else self.com
                 comment_count += 1
-                self.update({name: value})
+                self.update({name: opt_str})
                 continue
+            # Add indented lines to the value of the previous entry.
+            indented_match = INDENTED_REGX.match(opt_str)
+            if indented_match:
+                indent = indented_match.group(1).replace("\t", "    ")
+                if indent > curr_indent:
+                    options = list(self)
+                    if options:
+                        prev_opt = options[-1]
+                        value = self.get(prev_opt)
+                        self.update({prev_opt: os.linesep.join((value, opt_str))})
+                        continue
             # Match normal key+value lines.
             opt_match = self.opt_regx.match(opt_str)
             if opt_match:
