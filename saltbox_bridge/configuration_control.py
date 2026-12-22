@@ -20,6 +20,7 @@ from saltbox_bridge_messages import (
     CoreConfigurationCommandRequest,
     Result,
     decode_value,
+    get_pending_parameters,
     public_name,
     value_kind,
 )
@@ -257,7 +258,7 @@ def execute(
         updated = reply.snapshot = snapshot(opts, Sources())
         if updated.saved != expected or updated.managed != cmd.managed:
             return 'conflict'
-    if cmd.action == 'save' or (reply.snapshot and reply.snapshot.is_applied()):
+    if cmd.action == 'save' or (reply.snapshot and not get_pending_parameters(reply.snapshot)):
         return 'saved'
     return 'restarting'
 
