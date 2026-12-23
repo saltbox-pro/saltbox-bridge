@@ -123,12 +123,51 @@ Install Salt.Box Bridge Python package:
     - bin_env: "{{ grains['pythonexecutable'] }}"
     - failhard: True
 
+{% set glpi_dist_dir = '/srv/salt_local/win/repo-ng/glpi-agent' %}
+{% set glpi_registry_url = vars['glpi_agent_registry_url'] %}
+{% set glpi_headers = {} %}
+{% if vars.get('glpi_agent_registry_token') %}
+  {% set glpi_headers = {'PRIVATE-TOKEN': vars['glpi_agent_registry_token']} %}
+{% endif %}
+
+{% for glpi_ver, glpi_arch, glpi_sha in [
+  (vars['glpi_agent_version'], 'x64', vars['glpi_agent_sha256']),
+  (vars['glpi_agent_x86_version'], 'x86', vars['glpi_agent_sha256_x86']),
+] %}
+Download Windows GLPI Agent {{ glpi_arch }}:
+  file.managed:
+    - name: '{{ glpi_dist_dir }}/GLPI-Agent-{{ glpi_ver }}-{{ glpi_arch }}.msi'
+    - source: '{{ glpi_registry_url.rstrip('/') }}/glpi-agent/{{ glpi_ver }}/GLPI-Agent-{{ glpi_ver }}-{{ glpi_arch }}.msi'
+    - source_hash: 'sha256={{ glpi_sha }}'
+    - headers: {{ glpi_headers | json }}
+    - user: root
+    - group: root
+    - file_mode: 644
+    - makedirs: True
+    - failhard: True
+{% endfor %}
+
+# Keeps only required distributives
+Purge outdated Windows GLPI Agent installers:
+  file.directory:
+    - name: {{ glpi_dist_dir }}
+    - clean: True
+    - require:
+      - file: Download Windows GLPI Agent x64
+      - file: Download Windows GLPI Agent x86
+
 {% for src, dst in sync_dirs.items() %}
 Put Salt.Box Bridge {{ src }}:
   file.recurse:
     - name: '{{ dst }}'
     - source: 'salt://{{ src }}'
     - clean: True
+  {% if src == 'master/salt_local' %}
+    # Do not cleanup donwloaded distributives
+    - exclude_pat:
+      - 'win/repo-ng/glpi-agent'
+      - 'win/repo-ng/glpi-agent/**'
+  {% endif %}
     - user: root
     - group: root
     - dir_mode: 755

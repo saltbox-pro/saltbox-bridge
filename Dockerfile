@@ -77,6 +77,32 @@ COPY --chmod=644 master/config/saltbox_master_id.conf /etc/salt/master.d/
 COPY --chmod=u=rwX,go=rX master/templates/ /root/templates/
 COPY --chmod=u=rwX,go=rX master/salt_master_local/ /srv/salt_master_local/
 COPY --chmod=u=rwX,go=rX master/salt_local/ /srv/salt_local/
+
+ARG GLPI_AGENT_REGISTRY_URL='https://dev.saltbox.pro/api/v4/projects/12/packages/generic'
+ARG GLPI_AGENT_VERSION='1.22'
+ARG GLPI_AGENT_VERSION_X86='1.7.3'
+ARG GLPI_AGENT_SHA256='d8c6dfdd2a6a7a59df0b84ae848300e7602c4bdf8c6cdc30edceefbc6844ba85'
+ARG GLPI_AGENT_SHA256_X86='357a51f5c0ea8f7d844b774d2960862b0b4652fb50e1b957323a3482c3564409'
+
+SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
+RUN \
+  --mount=type=cache,target=/root/cache/glpi-agent,sharing=locked,id=glpi-agent \
+  mkdir --parents /srv/salt_local/win/repo-ng/glpi-agent /root/cache/glpi-agent \
+  && for spec in \
+    "${GLPI_AGENT_VERSION} x64 ${GLPI_AGENT_SHA256}" \
+    "${GLPI_AGENT_VERSION_X86} x86 ${GLPI_AGENT_SHA256_X86}"; \
+  do \
+    ver="${spec%% *}"; \
+    rest="${spec#* }"; \
+    arch="${rest%% *}"; \
+    sha="${rest##* }"; \
+    file="GLPI-Agent-$ver-$arch.msi"; \
+    if [ ! -f "/root/cache/glpi-agent/$file" ]; then \
+      curl -fL "$GLPI_AGENT_REGISTRY_URL/glpi-agent/$ver/$file" -o "/root/cache/glpi-agent/$file"; \
+    fi; \
+    echo "$sha  /root/cache/glpi-agent/$file" | sha256sum --check; \
+    install -m 0644 "/root/cache/glpi-agent/$file" "/srv/salt_local/win/repo-ng/glpi-agent/$file"; \
+  done
 COPY --chmod=u=rwX,go=rX engines /srv/salt_extmod/engines/
 COPY --chmod=u=rwX,go=rX runners /srv/salt_extmod/runners/
 COPY --chmod=u=rwX,go=rX pillar /srv/salt_extmod/pillar/

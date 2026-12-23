@@ -26,3 +26,12 @@ salt_conf_port: 1022
 # Usually matches salt_conf_*
 sshfs_server: "localhost"
 sshfs_port: 1022
+
+# GitLab Generic Package Registry with Windows GLPI Agent installers
+glpi_agent_registry_url: "https://dev.saltbox.pro/api/v4/projects/12/packages/generic"
+glpi_agent_version: "1.22"
+glpi_agent_x86_version: "1.7.3"
+glpi_agent_sha256: "d8c6dfdd2a6a7a59df0b84ae848300e7602c4bdf8c6cdc30edceefbc6844ba85"
+glpi_agent_sha256_x86: "357a51f5c0ea8f7d844b774d2960862b0b4652fb50e1b957323a3482c3564409"
+# Optional token if the package registry is private
+#glpi_agent_registry_token: ""

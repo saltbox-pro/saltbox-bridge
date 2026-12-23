@@ -21,6 +21,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   can be overridden via pillar or a custom `vars_file`. The formula checks for
   conflicting master config options and verifies that `master.d/*.conf` is
   included before installing. See `formula/README.md` for details.
+- Inventory supports GLPI Agent.
+- Inventory state installs GLPI Agent on Windows clients.
 
 ### Changed
 

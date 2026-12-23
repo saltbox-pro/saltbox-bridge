@@ -53,6 +53,12 @@ can be overridden in via pillar (including `vars_file` path).
 | `salt_conf_port` | `1022` | Salt.Box sshfs service port |
 | `sshfs_server` | `localhost` | sshfs service host |
 | `sshfs_port` | `1022` | sshfs service port |
+| `glpi_agent_registry_url` | `https://dev.saltbox.pro/api/v4/projects/12/packages/generic` | GitLab Generic Package Registry with Windows GLPI Agent installers |
+| `glpi_agent_version` | `1.22` | GLPI Agent version for Windows x64 |
+| `glpi_agent_x86_version` | `1.7.3` | GLPI Agent version for Windows x86 |
+| `glpi_agent_sha256` | `d8c6dfdd...ba85` | SHA-256 of the Windows x64 MSI installer |
+| `glpi_agent_sha256_x86` | `357a51f5...4409` | SHA-256 of the Windows x86 MSI installer |
+| `glpi_agent_registry_token` | *(empty)* | Optional GitLab token (`PRIVATE-TOKEN`) if the package registry is private |
 
 ### Overriding with pillar
 
@@ -86,8 +92,14 @@ sudo salt-call --local \
    `/etc/salt/master` values, so those would be shadowed.
 3. Checks that the master config includes `/etc/salt/master.d/*.conf`.
 4. Installs the Salt.Box Bridge Python package.
-5. Syncs Bridge modules (engines, runners, pillar) and local states into
-   the Salt directories.
+5. Downloads Windows GLPI Agent MSI installers (x64 and x86) from the
+   package registry into `/srv/salt_local/win/repo-ng/glpi-agent/` on the
+   master (with SHA-256 check), removes any outdated installers from that
+   directory and
+   syncs Bridge modules (engines, runners, pillar) and local states into the
+   Salt directories (`file.recurse` with `clean: True`; the installer
+   directory is excluded from the sync, so it is managed solely by the
+   download states). Files are skipped when their SHA-256 already matches.
 6. Copies the Redis CA certificate to `/etc/salt/ssl/redis-ca.crt`.
 7. Writes `/etc/salt/master.d/saltbox_master_id.conf` with the unique
    master ID.

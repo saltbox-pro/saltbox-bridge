@@ -20,7 +20,7 @@ from __future__ import annotations
 import logging
 import os
 import shutil
-import subprocess
+import subprocess  # __salt__['cmd.run']() may gives encoding issues on W***s
 import sys
 from collections.abc import Generator
 from pathlib import Path
@@ -478,6 +478,15 @@ def agent_bin() -> str:
         salt '*' inventory.agent_bin
     """
     return _lookup_inventory_agent().bin
+
+
+def agent_present() -> bool:
+    """Return whether a supported inventory agent is available."""
+    try:
+        agent_bin()
+    except CommandNotFoundError:
+        return False
+    return True
 
 
 def get(only: str = '', exclude: str = '') -> dict[str, Any]:
