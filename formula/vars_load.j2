@@ -1,0 +1,14 @@
+{# Formula variables: formula/vars.yaml merged with pillar.
+   Use in SLS files:
+     {% from 'formula/vars_load.j2' import vars with context %}
+   Note: every importing template triggers its own load — Salt renders each
+   SLS independently, there is no shared Jinja context between them. -#}
+{% set _vars_file = salt['pillar.get'](
+    'vars_file',
+    '%s/formula/vars.yaml' % salt['config.get']('file_roots')[saltenv | default('base')][0]
+) %}
+{% set _vars_data = {} %}
+{% if salt['file.file_exists'](_vars_file) %}
+  {% import_yaml _vars_file as _vars_data %}
+{% endif %}
+{% set vars = salt['slsutil.merge'](_vars_data, pillar) %}

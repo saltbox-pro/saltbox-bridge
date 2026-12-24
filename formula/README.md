@@ -60,6 +60,9 @@ can be overridden in via pillar (including `vars_file` path).
 | `glpi_agent_sha256_x86` | `357a51f5...4409` | SHA-256 of the Windows x86 MSI installer |
 | `glpi_agent_registry_token` | *(empty)* | Optional GitLab token (`PRIVATE-TOKEN`) if the package registry is private |
 
+The delivery logic in `glpi_agent_dist.sls` is also applied on the container
+image build (see the repository `Dockerfile`).
+
 ### Overriding with pillar
 
 Pass any variable via pillar — pillar values take priority over
@@ -92,9 +95,10 @@ sudo salt-call --local \
    `/etc/salt/master` values, so those would be shadowed.
 3. Checks that the master config includes `/etc/salt/master.d/*.conf`.
 4. Installs the Salt.Box Bridge Python package.
-5. Downloads Windows GLPI Agent MSI installers (x64 and x86) from the
-   package registry into `/srv/salt_local/win/repo-ng/glpi-agent/` on the
-   master (with SHA-256 check), removes any outdated installers from that
+5. Applies `glpi_agent_dist.sls`: downloads Windows GLPI Agent MSI
+   installers (x64 and x86) from the package registry into
+   `/srv/salt_local/win/repo-ng/glpi-agent/` on the master (SHA-256 is taken
+   from `glpi_agent.sls`), removes any outdated installers from that
    directory and
    syncs Bridge modules (engines, runners, pillar) and local states into the
    Salt directories (`file.recurse` with `clean: True`; the installer
