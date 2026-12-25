@@ -1,8 +1,8 @@
 #!/bin/sh
 # Mirror official GLPI Agent distributions into the project GitLab
 # Generic Package Registry with SHA-256 verification:
-#   - Windows installers (MSI, consumed via winrepo-ng);
-#   - Linux AppImage (cross-distro, installed to /opt/glpi-agent on minions).
+#   - Windows portable archives (zip, consumed by inventory/windows_agent*.sls);
+#   - Linux AppImage (cross-distro, consumed by inventory/linux_agent.sls).
 #
 # Required environment:
 #   CI_API_V4_URL, CI_PROJECT_ID, CI_JOB_TOKEN - GitLab API access
@@ -65,50 +65,11 @@ registry_file_sha() {
 }
 
 
-mirror_agent() {
-  ver=$1
-  arch=$2
+# Mirror a distribution file published in a glpi-project/glpi-agent release.
+mirror_dist() {
+  file=$1
+  ver=$2
   sha=$3
-  file="GLPI-Agent-${ver}-${arch}.msi"
-  pkg_url="${CI_API_V4_URL}/projects/${CI_PROJECT_ID}/packages/generic/glpi-agent/${ver}/${file}"
-
-  reg_sha=$(registry_file_sha "${ver}" "${file}")
-  if [ "${reg_sha}" = "${sha}" ]; then
-    printf '%s\n' "${file} already exists in package registry with matching SHA-256, nothing to do"
-    return 0
-  fi
-  if [ -n "${reg_sha}" ]; then
-    fail "SHA-256 mismatch for ${file}: registry=${reg_sha}, expected=${sha}"
-  fi
-
-  work_dir=$(mktemp -d)
-  # shellcheck disable=SC2064  # expand now: work_dir changes per call
-  trap "rm -rf '${work_dir}'" EXIT
-
-  printf '%s\n' "Downloading ${file} from the official GLPI Agent release"
-  if ! curl -fsSL \
-      "https://github.com/glpi-project/glpi-agent/releases/download/${ver}/${file}" \
-      -o "${work_dir}/${file}"
-  then
-    fail "failed to download ${file} from glpi-project/glpi-agent release ${ver}"
-  fi
-  echo "${sha}  ${work_dir}/${file}" | sha256sum -c -
-
-  printf '%s\n' "Uploading ${file} to the package registry"
-  if ! curl -fsS --header "JOB-TOKEN: ${CI_JOB_TOKEN}" \
-      --upload-file "${work_dir}/${file}" "${pkg_url}"
-  then
-    fail "failed to upload ${file} to ${pkg_url}"
-  fi
-  printf '%s\n' "Uploaded ${file}"
-}
-
-
-# The Linux AppImage is published per release next to the W-s MSI.
-mirror_appimage() {
-  ver=$1
-  sha=$2
-  file="glpi-agent-${ver}-x86_64.AppImage"
   pkg_url="${CI_API_V4_URL}/projects/${CI_PROJECT_ID}/packages/generic/glpi-agent/${ver}/${file}"
 
   reg_sha=$(registry_file_sha "${ver}" "${file}")
@@ -154,6 +115,6 @@ do
   [ -n "${value}" ] || fail "required environment variable ${var_name} is not set (unset or empty)"
 done
 
-mirror_agent "${GLPI_AGENT_WINDOWS_X64_VERSION}" x64 "${GLPI_AGENT_WINDOWS_X64_SHA256}"
-mirror_agent "${GLPI_AGENT_WINDOWS_X86_VERSION}" x86 "${GLPI_AGENT_WINDOWS_X86_SHA256}"
-mirror_appimage "${GLPI_AGENT_GNU_LINUX_VERSION}" "${GLPI_AGENT_GNU_LINUX_SHA256}"
+mirror_dist "GLPI-Agent-${GLPI_AGENT_WINDOWS_X64_VERSION}-x64.zip" "${GLPI_AGENT_WINDOWS_X64_VERSION}" "${GLPI_AGENT_WINDOWS_X64_SHA256}"
+mirror_dist "GLPI-Agent-${GLPI_AGENT_WINDOWS_X86_VERSION}-x86.zip" "${GLPI_AGENT_WINDOWS_X86_VERSION}" "${GLPI_AGENT_WINDOWS_X86_SHA256}"
+mirror_dist "glpi-agent-${GLPI_AGENT_GNU_LINUX_VERSION}-x86_64.AppImage" "${GLPI_AGENT_GNU_LINUX_VERSION}" "${GLPI_AGENT_GNU_LINUX_SHA256}"

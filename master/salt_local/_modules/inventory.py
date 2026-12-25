@@ -77,10 +77,10 @@ LOCAL_GROUPS_MEMBERS_SEPARATOR = ','
 # The only supported agent is GLPI Agent installed by the Salt.Box
 # inventory states into the Salt.Box-owned prefixes: the AppImage manual
 # install on GNU/Linux (application /opt/saltbox/glpi-agent, binding
-# scripts /opt/saltbox/bin) and the winrepo-ng MSI with INSTALLDIR
-# (%ProgramFiles%\saltbox\glpi-agent). Agents from other locations,
-# including the vendor-default ones, are intentionally ignored: the
-# collection relies on the version Salt.Box delivers.
+# scripts /opt/saltbox/bin) and the Windows portable archives (zip,
+# %ProgramFiles%\saltbox\glpi-agent, no product registration). Agents from
+# other locations, including the vendor-default ones, are intentionally
+# ignored: the collection relies on the version Salt.Box delivers.
 GNU_LINUX_AGENT_BINS: tuple[str, ...] = ('/opt/saltbox/bin/glpi-inventory',)
 
 
