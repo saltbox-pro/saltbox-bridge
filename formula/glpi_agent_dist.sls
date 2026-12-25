@@ -17,9 +17,13 @@
 {% set glpi_dist_dir = '/srv/salt_local/win/repo-ng/glpi-agent' %}
 
 {% set specs = [
-  {'ver': vars['glpi_agent_version'], 'arch': 'x64', 'sha': vars['glpi_agent_sha256']},
-  {'ver': vars['glpi_agent_x86_version'], 'arch': 'x86', 'sha': vars['glpi_agent_sha256_x86']},
+  {'ver': vars['glpi_agent_windows_x64_version'], 'arch': 'x64', 'sha': vars['glpi_agent_windows_x64_sha256']},
+  {'ver': vars['glpi_agent_windows_x86_version'], 'arch': 'x86', 'sha': vars['glpi_agent_windows_x86_sha256']},
 ] %}
+
+{% set appimage_ver = vars['glpi_agent_gnu_linux_version'] %}
+{% set appimage_sha = vars['glpi_agent_gnu_linux_sha256'] %}
+{% set appimage_dir = '/srv/salt_local/dist/glpi-agent' %}
 
 {% for spec in specs %}
 Download Windows GLPI Agent {{ spec.arch }}:
@@ -45,3 +49,25 @@ Purge outdated Windows GLPI Agent installers:
 {% for spec in specs %}
       - file: Download Windows GLPI Agent {{ spec.arch }}
 {% endfor %}
+
+# Cross-distro Linux build, installed to /opt/glpi-agent on minions by
+# inventory/linux_agent.sls (SBX-1172).
+Download Linux GLPI Agent AppImage:
+  file.managed:
+    - name: '{{ appimage_dir }}/glpi-agent-{{ appimage_ver }}-x86_64.AppImage'
+    - source: '{{ glpi_registry_url.rstrip('/') }}/glpi-agent/{{ appimage_ver }}/glpi-agent-{{ appimage_ver }}-x86_64.AppImage'
+    - source_hash: 'sha256={{ appimage_sha }}'
+    - headers: {{ glpi_headers | json }}
+    - user: root
+    - group: root
+    - mode: 644
+    - makedirs: True
+    - failhard: True
+
+# Keep only the current AppImage, see the MSI purge above.
+Purge outdated Linux GLPI Agent AppImages:
+  file.directory:
+    - name: {{ appimage_dir }}
+    - clean: True
+    - require:
+      - file: Download Linux GLPI Agent AppImage
