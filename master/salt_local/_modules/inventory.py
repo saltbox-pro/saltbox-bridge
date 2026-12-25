@@ -3,9 +3,9 @@
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
-#
+
 #     http://www.apache.org/licenses/LICENSE-2.0
-#
+
 # Unless required by applicable law or agreed to in writing, software
 # distributed under the License is distributed on an "AS IS" BASIS,
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
@@ -30,7 +30,6 @@ if sys.version_info >= (3, 9):
 else:
     from typing import Iterable
 
-from enum import Enum
 from typing import Any, ClassVar
 from xml.etree import ElementTree
 
@@ -46,15 +45,9 @@ logger = logging.getLogger(__name__)
 __grains__: dict[str, Any]
 
 
-class InventoryAgentEnum(Enum):
-    GLPI = 'glpi'
-    FI = 'fusioninventory'
-    OCS = 'ocsinventory'
-
-
-# FusionInventory has also:
+# GLPI Agent has also:
 #   - 'envs'
-#   - 'operatingsystem' (has nested TZ)
+#   - 'operatingsystem' (has nested TZ, read by the transformations)
 #   - 'processes'
 CATEGORIES = (
     'batteries',
@@ -97,7 +90,8 @@ class TransformationBase:
     In base class it is possible to transform data for any agent including selective
     operations due to TransformationBase.agent. Subclasses are selective to its' agents.
     """
-    _NON_CATEGORY_FIELDS: ClassVar = {'InputData', 'agent', 'process', 'load', 'get_fields'}
+
+    _NON_CATEGORY_FIELDS: ClassVar = {'InputData', 'process', 'load', 'get_fields'}
 
     def __init_subclass__(cls, **kwargs: dict[str, Any]) -> None:
         super().__init_subclass__(**kwargs)
@@ -108,8 +102,6 @@ class TransformationBase:
                 raise SaltException(msg)
 
     InputData = Iterable[Field]
-    # To use in base class for "if-based polymorphism"
-    agent: InventoryAgentEnum
 
     def __init__(self) -> None:
         self._sections: dict[str, list[ElementTree.Element]] = {}
@@ -144,126 +136,8 @@ class TransformationBase:
                 field.name = new_name
             yield field
 
-    @classmethod
-    def memories(cls, data: InputData) -> dict[str, Any]:
-        map = cls._data_to_dict(data)
-        if cls.agent is InventoryAgentEnum.FI:
-            map.setdefault('numslots', 0)
-        elif cls.agent is InventoryAgentEnum.OCS:
-            map['numslots'] = int(map.get('numslots', 1)) - 1
-        return map
 
-
-class OcsTransformations(TransformationBase):
-    agent = InventoryAgentEnum.OCS
-
-    @classmethod
-    def local_users(cls, data: TransformationBase.InputData) -> dict[str, Any]:
-        # FI has `gid` also, but OCS do not. `local_groups.name` may be matched with `local_user.login`
-        return cls._data_to_dict(cls._rename_fields(data=data, mapping={'id_user': 'uid'}))
-
-    @classmethod
-    def local_groups(cls, data: TransformationBase.InputData) -> dict[str, Any]:
-        result = {}
-        for field in data:
-            if field.name == 'id_group':
-                result['gid'] = field.value
-            elif field.name == 'member':
-                members = str(field.value).split(',')
-                members.sort()
-                result['members'] = LOCAL_GROUPS_MEMBERS_SEPARATOR.join(members)
-            else:
-                result[field.name] = field.value
-        return result
-
-    @classmethod
-    def storages(cls, data: TransformationBase.InputData) -> dict[str, Any]:
-        result = cls._data_to_dict(data)
-        disksize = result.get('disksize')
-        if disksize is not None:
-            result['disksize'] = int(float(disksize))
-        return result
-
-    @classmethod
-    def usbdevices(cls, data: TransformationBase.InputData) -> dict[str, Any]:
-        return cls._data_to_dict(cls._rename_fields(data=data, mapping={'description': 'caption'}))
-
-
-class FusionAgentTransformations(TransformationBase):
-    agent = InventoryAgentEnum.FI
-
-    @classmethod
-    def controllers(cls, data: TransformationBase.InputData) -> dict[str, Any]:
-        map = cls._data_to_dict(data)
-
-        manufacturer = map.get('manufacturer')
-        caption = map.get('caption')
-        map['manufacturer'] = ' '.join(str(item) for item in (manufacturer, caption,) if item)
-
-        vid = map.get('vendorid')
-        pid = map.get('productid')
-        map['pciid'] = ':'.join(str(item) for item in (vid, pid,) if item)
-
-        return map
-
-    @classmethod
-    def cpus(cls, data: TransformationBase.InputData) -> dict[str, Any]:
-        renamed = cls._rename_fields(
-            data=data,
-            mapping={
-                'arch': 'cpuarch',
-                'core': 'cores',
-                'name': 'type',
-                'thread': 'threads',
-            }
-        )
-
-        return cls._data_to_dict(renamed)
-
-    @classmethod
-    def local_groups(cls, data: TransformationBase.InputData) -> dict[str, Any]:
-        result = {}
-        members = []
-        for field in data:
-            if field.name == 'id':  # Bad model field
-                result['gid'] = field.value
-            elif field.name == 'member':
-                members.append(field.value)
-            else:
-                result[field.name] = field.value
-        members.sort()
-        result['members'] = LOCAL_GROUPS_MEMBERS_SEPARATOR.join(members)
-        return result
-
-    @classmethod
-    def local_users(cls, data: TransformationBase.InputData) -> dict[str, Any]:
-        return cls._data_to_dict(cls._rename_fields(data=data, mapping={'id': 'uid'}))
-
-    @classmethod
-    def networks(cls, data: TransformationBase.InputData) -> dict[str, Any]:
-        result = cls._data_to_dict(data)
-
-        speed = result.get('speed')
-        if speed is not None:
-            speed = int(speed)
-            if abs(speed) >= 1000:
-                speed_str = f'{speed // 1000} Gbps'
-            else:
-                speed_str = f'{speed} Mbps'
-            result['speed'] = speed_str
-
-        ipaddress6 = result.pop('ipaddress6', None)
-        if not result.get('ipaddress') and ipaddress6 is not None:
-            result['ipaddress'] = ipaddress6
-            result['ipmask'] = result.pop('ipmask6', '')
-            result['ipsubnet'] = result.pop('ipsubnet6', '')
-
-        return result
-
-
-class GlpiAgentTransformations(FusionAgentTransformations):
-    agent = InventoryAgentEnum.GLPI
-
+class GlpiAgentTransformations(TransformationBase):
     _ARCH_ALIASES: ClassVar[dict[str, str]] = {
         '64-bit': 'x86_64',
         '32-bit': 'x86',
@@ -289,19 +163,76 @@ class GlpiAgentTransformations(FusionAgentTransformations):
                 result['osversion'] = osversion
         return result
 
+    def controllers(self, data: TransformationBase.InputData) -> dict[str, Any]:
+        map = self._data_to_dict(data)
+
+        manufacturer = map.get('manufacturer')
+        caption = map.get('caption')
+        map['manufacturer'] = ' '.join(str(item) for item in (manufacturer, caption,) if item)
+
+        vid = map.get('vendorid')
+        pid = map.get('productid')
+        map['pciid'] = ':'.join(str(item) for item in (vid, pid,) if item)
+
+        return map
+
     def cpus(self, data: TransformationBase.InputData) -> dict[str, Any]:
-        result = super().cpus(data)
+        renamed = self._rename_fields(
+            data=data,
+            mapping={
+                'arch': 'cpuarch',
+                'core': 'cores',
+                'name': 'type',
+                'thread': 'threads',
+            }
+        )
+
+        result = self._data_to_dict(renamed)
         if not result.get('cpuarch'):
             arch = self._os_info().get('arch') or globals().get('__grains__', {}).get('cpuarch')
             if arch:
                 result['cpuarch'] = self._ARCH_ALIASES.get(arch.lower(), arch)
         return result
 
-    @classmethod
-    def local_users(cls, data: TransformationBase.InputData) -> dict[str, Any]:
-        result = super().local_users(data)
+    def local_groups(self, data: TransformationBase.InputData) -> dict[str, Any]:
+        result = {}
+        members = []
+        for field in data:
+            if field.name == 'id':  # Bad model field
+                result['gid'] = field.value
+            elif field.name == 'member':
+                members.append(field.value)
+            else:
+                result[field.name] = field.value
+        members.sort()
+        result['members'] = LOCAL_GROUPS_MEMBERS_SEPARATOR.join(members)
+        return result
+
+    def local_users(self, data: TransformationBase.InputData) -> dict[str, Any]:
+        renamed = self._rename_fields(data=data, mapping={'id': 'uid'})
+        result = self._data_to_dict(renamed)
         if not result.get('login') and result.get('name'):
             result['login'] = result['name']
+        return result
+
+    def networks(self, data: TransformationBase.InputData) -> dict[str, Any]:
+        result = self._data_to_dict(data)
+
+        speed = result.get('speed')
+        if speed is not None:
+            speed = int(speed)
+            if abs(speed) >= 1000:
+                speed_str = f'{speed // 1000} Gbps'
+            else:
+                speed_str = f'{speed} Mbps'
+            result['speed'] = speed_str
+
+        ipaddress6 = result.pop('ipaddress6', None)
+        if not result.get('ipaddress') and ipaddress6 is not None:
+            result['ipaddress'] = ipaddress6
+            result['ipmask'] = result.pop('ipmask6', '')
+            result['ipsubnet'] = result.pop('ipsubnet6', '')
+
         return result
 
 
@@ -337,14 +268,12 @@ def _inventory_to_dict(
 class InventoryAgent:
     def __init__(
         self,
-        name: InventoryAgentEnum,
         bin: str,
         inventory_args: list[str],
         transformations: type[TransformationBase],
         cwd: Path | None = None,
         env: dict[str, str] | None = None,
     ) -> None:
-        self.name = name
         self.bin = bin
         self.inventory_args = inventory_args
         self.transformations = transformations
@@ -395,7 +324,6 @@ def _glpi_windows_agents_lookup() -> list[InventoryAgent]:
         seen.add(bin_dir)
         agents.append(
             InventoryAgent(
-                name=InventoryAgentEnum.GLPI,
                 bin=str(exe),
                 inventory_args=[str(bin_dir / 'glpi-inventory'), '--scan-homedirs'],
                 transformations=GlpiAgentTransformations,
@@ -405,52 +333,15 @@ def _glpi_windows_agents_lookup() -> list[InventoryAgent]:
     return agents
 
 
-def _fusioninventory_windows_agents_lookup() -> list[InventoryAgent]:
-    agents: list[InventoryAgent] = []
-    for program_dir in _windows_program_dirs():
-        bin_dir = program_dir / 'FusionInventory-Agent' / 'perl' / 'bin'
-        script = bin_dir / 'fusioninventory-inventory'
-        exe = bin_dir / 'perl.exe'
-        if script.is_file() and exe.is_file():
-            agents.append(
-                InventoryAgent(
-                    name=InventoryAgentEnum.FI,
-                    bin=str(exe),
-                    # FusionInventory 2.6 resolves ../agent in @INC relative to cwd
-                    inventory_args=[script.name, '--scan-homedirs'],
-                    transformations=FusionAgentTransformations,
-                    cwd=bin_dir,
-                    env=_with_bin_dir_in_path(bin_dir),
-                )
-            )
-    return agents
-
-
 def _get_known_agents() -> list[InventoryAgent]:
     if __grains__['kernel'].lower() == 'windows':
-        return [
-            *_glpi_windows_agents_lookup(),
-            *_fusioninventory_windows_agents_lookup(),
-        ]
+        return _glpi_windows_agents_lookup()
 
     return [
         InventoryAgent(
-            name=InventoryAgentEnum.GLPI,
             bin='glpi-inventory',
             inventory_args=['--scan-homedirs'],
             transformations=GlpiAgentTransformations,
-        ),
-        InventoryAgent(
-            name=InventoryAgentEnum.FI,
-            bin='fusioninventory-agent',
-            inventory_args=['--scan-homedirs', '--local', '-'],
-            transformations=FusionAgentTransformations,
-        ),
-        InventoryAgent(
-            name=InventoryAgentEnum.OCS,
-            bin='ocsinventory-agent',
-            inventory_args=['--scan-homedirs', '--stdout'],
-            transformations=OcsTransformations,
         ),
     ]
 
@@ -480,7 +371,7 @@ def agent_bin() -> str:
     return _lookup_inventory_agent().bin
 
 
-def agent_present() -> bool:
+def agent_present() -> str:
     """Return whether a supported inventory agent is available."""
     try:
         agent_bin()

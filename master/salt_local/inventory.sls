@@ -15,10 +15,7 @@
 {% elif cpuarch in ('x86_64', 'amd64') %}
 {% set agent_sls = 'inventory.linux_agent' %}
 {% else %}
-{# Architectures without an official GLPI Agent build: distro-package
- # FusionInventory/OCS fallback, see SBX-1172. TODO: drop when GLPI
- # publishes more builds or the park is migrated. #}
-{% set agent_sls = 'inventory.linux_agent_fallback' %}
+{% set agent_sls = none %}
 {% endif %}
 
 {% if agent_sls %}
@@ -36,5 +33,5 @@ Inventory:
 {% else %}
 Unsupported inventory architecture:
   test.fail_without_changes:
-    - name: {{ ('GLPI Agent has no installer for Windows architecture ' ~ cpuarch) | tojson }}
+    - name: {{ ('GLPI Agent has no build for ' ~ kernel ~ ' architecture ' ~ cpuarch ~ ', x86_64/x86 only') | tojson }}
 {% endif %}
