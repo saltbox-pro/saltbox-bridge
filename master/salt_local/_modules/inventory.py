@@ -19,7 +19,6 @@ from __future__ import annotations
 
 import logging
 import os
-import shutil
 import subprocess  # __salt__['cmd.run']() may gives encoding issues on W***s
 import sys
 from collections.abc import Generator
@@ -74,6 +73,13 @@ CATEGORIES = (
 
 CATEGORY_LIST_SEPARATOR = ','
 LOCAL_GROUPS_MEMBERS_SEPARATOR = ','
+
+# The only supported agent is GLPI Agent installed by the Salt.Box
+# inventory states: the AppImage manual install on GNU/Linux puts binding
+# scripts to /usr/local/bin, the winrepo-ng MSI installs to Program Files.
+# Agents from arbitrary PATH locations are intentionally ignored: the
+# collection relies on the version Salt.Box delivers.
+GNU_LINUX_AGENT_BINS: tuple[str, ...] = ('/usr/local/bin/glpi-inventory',)
 
 
 # Plain class because @dataclass may throw error on some Python versions because of Salt loader
@@ -296,7 +302,8 @@ def _with_bin_dir_in_path(bin_dir: Path) -> dict[str, str]:
 
 
 def _glpi_windows_agents_lookup() -> list[InventoryAgent]:
-    candidates: list[Path] = []
+    agents: list[InventoryAgent] = []
+    seen: set[Path] = set()
     for program_dir in _windows_program_dirs():
         bin_dir = program_dir / 'GLPI-Agent' / 'perl' / 'bin'
         if not (bin_dir / 'glpi-inventory').is_file():
@@ -304,32 +311,18 @@ def _glpi_windows_agents_lookup() -> list[InventoryAgent]:
         for exe_name in ('glpi-agent.exe', 'perl.exe'):
             exe = bin_dir / exe_name
             if exe.is_file():
-                candidates.append(exe)
+                if bin_dir in seen:
+                    break
+                seen.add(bin_dir)
+                agents.append(
+                    InventoryAgent(
+                        bin=str(exe),
+                        inventory_args=[str(bin_dir / 'glpi-inventory'), '--scan-homedirs'],
+                        transformations=GlpiAgentTransformations,
+                        env=_with_bin_dir_in_path(bin_dir),
+                    )
+                )
                 break
-
-    for exe_name in ('glpi-agent.exe', 'glpi-agent'):
-        path_exe = shutil.which(exe_name)
-        if path_exe:
-            path_bin = Path(path_exe)
-            if (path_bin.parent / 'glpi-inventory').is_file():
-                candidates.append(path_bin)
-                break
-
-    agents: list[InventoryAgent] = []
-    seen: set[Path] = set()
-    for exe in candidates:
-        bin_dir = exe.parent
-        if bin_dir in seen:
-            continue
-        seen.add(bin_dir)
-        agents.append(
-            InventoryAgent(
-                bin=str(exe),
-                inventory_args=[str(bin_dir / 'glpi-inventory'), '--scan-homedirs'],
-                transformations=GlpiAgentTransformations,
-                env=_with_bin_dir_in_path(bin_dir),
-            )
-        )
     return agents
 
 
@@ -339,22 +332,26 @@ def _get_known_agents() -> list[InventoryAgent]:
 
     return [
         InventoryAgent(
-            bin='glpi-inventory',
+            bin=bin_path,
             inventory_args=['--scan-homedirs'],
             transformations=GlpiAgentTransformations,
-        ),
+        )
+        for bin_path in GNU_LINUX_AGENT_BINS
     ]
 
 
 def _lookup_inventory_agent() -> InventoryAgent:
     known_agents = _get_known_agents()
     for agent in known_agents:
-        if shutil.which(agent.bin) is not None:
+        if Path(agent.bin).is_file():
             logger.info('Using %s', agent.bin)
             return agent
     else:
-        agents = tuple(agent.bin for agent in known_agents)
-        msg = f'Not found any compatible inventory agent executable {agents}'
+        paths = tuple(agent.bin for agent in known_agents)
+        msg = (
+            f'GLPI Agent is not installed in the expected locations {paths}, '
+            'apply the inventory state (mods=inventory) first'
+        )
         raise CommandNotFoundError(msg)
 
 
@@ -371,7 +368,7 @@ def agent_bin() -> str:
     return _lookup_inventory_agent().bin
 
 
-def agent_present() -> str:
+def agent_present() -> bool:
     """Return whether a supported inventory agent is available."""
     try:
         agent_bin()

@@ -160,7 +160,6 @@ set -euo pipefail
 mkdir --parents /var/cache/apt/archives/partial/ /var/lib/apt/lists/partial/
 apt-get update
 apt-get install --yes \
-  fusioninventory-agent \
   less \
 ;
 EOF
@@ -171,7 +170,7 @@ COPY --chmod=755 minion/minion_entrypoint.sh /usr/local/bin/
 ENV SALT_MASTER=salt-master
 ENV MINION_ID_PREFIX=mock-minion
 ENV SALT_MOCK_MINION_LOG_LEVEL=warning
-#NOTE: How often to rentry on master hostname lookup error (sec)
+# NOTE: How often to rentry on master hostname lookup error (sec)
 ENV SALT_MOCK_MINION_RETRY_DNS=30
 
 ENTRYPOINT ["/usr/local/bin/minion_entrypoint.sh"]
