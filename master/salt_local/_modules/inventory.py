@@ -288,47 +288,33 @@ class InventoryAgent:
         self.inventory_cmd = self.bin, *self.inventory_args
 
 
-def _windows_program_dirs() -> list[Path]:
-    program_dirs = dict.fromkeys(
-        os.environ.get(key) for key in ('ProgramFiles', 'ProgramW6432', 'ProgramFiles(x86)')
-    )
-    return [Path(directory) for directory in program_dirs if directory]
-
-
 def _with_bin_dir_in_path(bin_dir: Path) -> dict[str, str]:
     env = os.environ.copy()
     env['PATH'] = os.pathsep.join(part for part in (str(bin_dir), env.get('PATH', '')) if part)
     return env
 
 
-def _glpi_windows_agents_lookup() -> list[InventoryAgent]:
-    agents: list[InventoryAgent] = []
-    seen: set[Path] = set()
-    for program_dir in _windows_program_dirs():
-        bin_dir = program_dir / 'GLPI-Agent' / 'perl' / 'bin'
-        if not (bin_dir / 'glpi-inventory').is_file():
-            continue
-        for exe_name in ('glpi-agent.exe', 'perl.exe'):
-            exe = bin_dir / exe_name
-            if exe.is_file():
-                if bin_dir in seen:
-                    break
-                seen.add(bin_dir)
-                agents.append(
-                    InventoryAgent(
-                        bin=str(exe),
-                        inventory_args=[str(bin_dir / 'glpi-inventory'), '--scan-homedirs'],
-                        transformations=GlpiAgentTransformations,
-                        env=_with_bin_dir_in_path(bin_dir),
-                    )
-                )
-                break
-    return agents
+def _windows_glpi_bin_dir() -> Path:
+    program_files = os.environ.get('ProgramW6432') or os.environ.get('ProgramFiles') or r'C:\Program Files'
+    return Path(program_files) / 'GLPI-Agent' / 'perl' / 'bin'
 
 
 def _get_known_agents() -> list[InventoryAgent]:
     if __grains__['kernel'].lower() == 'windows':
-        return _glpi_windows_agents_lookup()
+        bin_dir = _windows_glpi_bin_dir()
+        inventory = bin_dir / 'glpi-inventory'
+        for exe_name in ('glpi-agent.exe', 'perl.exe'):
+            exe = bin_dir / exe_name
+            if inventory.is_file() and exe.is_file():
+                return [
+                    InventoryAgent(
+                        bin=str(exe),
+                        inventory_args=[str(inventory), '--scan-homedirs'],
+                        transformations=GlpiAgentTransformations,
+                        env=_with_bin_dir_in_path(bin_dir),
+                    )
+                ]
+        return []
 
     return [
         InventoryAgent(
