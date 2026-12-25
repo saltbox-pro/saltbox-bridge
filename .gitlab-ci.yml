@@ -55,13 +55,9 @@ Mirror GLPI Agent:
   image: alpine:latest
   variables:
     APK_CACHE_DIR: '${CI_PROJECT_DIR}/.cache/apk'
-    GLPI_AGENT_VERSION: '1.22'
-    GLPI_AGENT_VERSION_X86: '1.7.3'
-    GLPI_AGENT_SHA256: 'd8c6dfdd2a6a7a59df0b84ae848300e7602c4bdf8c6cdc30edceefbc6844ba85'
-    GLPI_AGENT_SHA256_X86: '357a51f5c0ea8f7d844b774d2960862b0b4652fb50e1b957323a3482c3564409'
   before_script:
     - mkdir --parents "$APK_CACHE_DIR"
-    - apk add --cache-dir "$APK_CACHE_DIR" curl jq
+    - apk add --cache-dir "$APK_CACHE_DIR" curl yq
   script: './.gitlab-ci/mirror_glpi.sh'
   cache:
     paths:

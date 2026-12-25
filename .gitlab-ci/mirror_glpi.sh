@@ -4,14 +4,22 @@
 #
 # Required environment:
 #   CI_API_V4_URL, CI_PROJECT_ID, CI_JOB_TOKEN - GitLab API access
-#   GLPI_AGENT_VERSION, GLPI_AGENT_SHA256       - Windows x64 installer
-#   GLPI_AGENT_VERSION_X86, GLPI_AGENT_SHA256_X86 - Windows x86 installer
+# Versions and SHA-256 hashes are read from formula/vars.yaml (yq),
+# no extra environment is required.
 #
 # When the required package version is already present in the registry,
 # the installer file is NOT downloaded: the checksum is compared against
 # the registry metadata (Packages API). Checksum mismatch aborts the script.
 
 set -eu
+# Versions and SHA-256 hashes: single source of truth is formula/vars.yaml
+# (parsed with yq, see .gitlab-ci.yml before_script).
+_glpi_vars="${CI_PROJECT_DIR:-.}/formula/vars.yaml"
+GLPI_AGENT_VERSION=$(yq eval --exit-status '.glpi_agent_version' "$_glpi_vars")
+GLPI_AGENT_VERSION_X86=$(yq eval --exit-status '.glpi_agent_x86_version' "$_glpi_vars")
+GLPI_AGENT_SHA256=$(yq eval --exit-status '.glpi_agent_sha256' "$_glpi_vars")
+GLPI_AGENT_SHA256_X86=$(yq eval --exit-status '.glpi_agent_sha256_x86' "$_glpi_vars")
+export GLPI_AGENT_VERSION GLPI_AGENT_VERSION_X86 GLPI_AGENT_SHA256 GLPI_AGENT_SHA256_X86
 
 
 fail() {
@@ -33,7 +41,7 @@ registry_file_sha() {
     fail "failed to query packages API for glpi-agent ${ver}"
   fi
 
-  pkg_id=$(printf '%s' "${pkg_list}" | jq -r '.[0].id // empty')
+  pkg_id=$(printf '%s' "${pkg_list}" | yq eval -r '.[0].id // ""')
   [ -n "${pkg_id}" ] || {
     printf '%s' ''
     return 0
@@ -46,8 +54,8 @@ registry_file_sha() {
     fail "failed to query package files for glpi-agent ${ver}"
   fi
 
-  printf '%s' "${pkg_files}" | jq -r --arg f "${file}" \
-    '.[] | select(.file_name == $f) | .file_sha256' | head -n 1
+  printf '%s' "${pkg_files}" | file_name="${file}" yq eval -r \
+    '.[] | select(.file_name == strenv(file_name)) | .file_sha256' | head -n 1
 }
 
 

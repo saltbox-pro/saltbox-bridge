@@ -60,6 +60,13 @@ can be overridden in via pillar (including `vars_file` path).
 | `glpi_agent_sha256_x86` | `357a51f5...4409` | SHA-256 of the Windows x86 MSI installer |
 | `glpi_agent_registry_token` | *(empty)* | Optional GitLab token (`PRIVATE-TOKEN`) if the package registry is private |
 
+> **Attention (maintenance):** GLPI Agent versions, SHA-256 hashes and the
+> optional registry access token are all declared in `formula/vars.yaml` in
+> this repository — the single place to update when bumping the agent (CI
+> reads the same file, the image build renders from it). Do not commit a real
+> token: keep the line commented out and pass `glpi_agent_registry_token`
+> via pillar on private registries.
+
 The winrepo package definition `win/repo-ng/glpi_agent.sls` is rendered from
 `glpi_agent.sls.j2` with these values by `salt_local.sls` — do not edit it on
 a master. The `glpi_agent_dist.sls` and `salt_local.sls` states are also
