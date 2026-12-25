@@ -60,8 +60,10 @@ can be overridden in via pillar (including `vars_file` path).
 | `glpi_agent_sha256_x86` | `357a51f5...4409` | SHA-256 of the Windows x86 MSI installer |
 | `glpi_agent_registry_token` | *(empty)* | Optional GitLab token (`PRIVATE-TOKEN`) if the package registry is private |
 
-The delivery logic in `glpi_agent_dist.sls` is also applied on the container
-image build (see the repository `Dockerfile`).
+The winrepo package definition `win/repo-ng/glpi_agent.sls` is rendered from
+`glpi_agent.sls.j2` with these values by `salt_local.sls` — do not edit it on
+a master. The `glpi_agent_dist.sls` and `salt_local.sls` states are also
+applied on the container image build (see the repository `Dockerfile`).
 
 ### Overriding with pillar
 
@@ -88,31 +90,36 @@ sudo salt-call --local \
 
 ## What it does
 
-1. Checks the Salt version is in the supported range.
-2. Checks that no conflicting options (`engines`, `ext_pillar`, `file_roots`,
+1. Runs fail-fast checks (`formula/checks.sls`): the Salt version is in the
+   supported range, no conflicting options (`engines`, `ext_pillar`, `file_roots`,
    `module_dir`, `schedule`) are set in `/etc/salt/master` — SaltStack
    merges maps and lists from `/etc/salt/master.d/`, but overrides
-   `/etc/salt/master` values, so those would be shadowed.
-3. Checks that the master config includes `/etc/salt/master.d/*.conf`.
-4. Installs the Salt.Box Bridge Python package.
-5. Applies `glpi_agent_dist.sls`: downloads Windows GLPI Agent MSI
-   installers (x64 and x86) from the package registry into
-   `/srv/salt_local/win/repo-ng/glpi-agent/` on the master (SHA-256 is taken
-   from `glpi_agent.sls`), removes any outdated installers from that
-   directory and
+   `/etc/salt/master` values, so those would be shadowed — and that the
+   master config includes `/etc/salt/master.d/*.conf`.
+2. Installs the Salt.Box Bridge Python package.
+3. Applies `glpi_agent_dist.sls` and `salt_local.sls`: renders
+   `win/repo-ng/glpi_agent.sls` from the template, syncs local Salt files and
+   downloads Windows GLPI Agent MSI installers (x64 and x86) from the
+   package registry into `/srv/salt_local/win/repo-ng/glpi-agent/` on the
+   master (with SHA-256 check), removes any outdated installers and
    syncs Bridge modules (engines, runners, pillar) and local states into the
    Salt directories (`file.recurse` with `clean: True`; the installer
    directory is excluded from the sync, so it is managed solely by the
    download states). Files are skipped when their SHA-256 already matches.
-6. Copies the Redis CA certificate to `/etc/salt/ssl/redis-ca.crt`.
-7. Writes `/etc/salt/master.d/saltbox_master_id.conf` with the unique
+4. Copies the Redis CA certificate to `/etc/salt/ssl/redis-ca.crt`.
+5. Writes `/etc/salt/master.d/saltbox_master_id.conf` with the unique
    master ID.
-8. Writes `/etc/salt/master.d/zz-saltbox.conf` with the Bridge master
+6. Writes `/etc/salt/master.d/zz-saltbox.conf` with the Bridge master
    settings (the `zz-` prefix ensures it is processed last).
-9. Writes `/etc/salt/saltbox` with the Bridge connection details.
-10. Restarts the `salt-master` service.
+7. Writes `/etc/salt/saltbox` with the Bridge connection details.
+8. Restarts the `salt-master` service.
 
 ## Files
 
-- `init.sls` — the formula state
+- `init.sls` — the formula state (includes `checks`, `glpi_agent_dist` and
+  `salt_local`)
+- `checks.sls` — fail-fast deployment checks
+- `glpi_agent_dist.sls` — Windows GLPI Agent installer delivery
+- `salt_local.sls` — local Salt files sync + winrepo definition rendering
+- `vars_load.j2` — shared `vars.yaml`/pillar loader (map.jinja pattern)
 - `vars.yaml` — default variables (all values are obligatory)

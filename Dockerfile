@@ -76,18 +76,18 @@ COPY --chmod=755 master/jinja_render.py /usr/local/bin/
 COPY --chmod=644 master/config/saltbox_master_id.conf /etc/salt/master.d/
 COPY --chmod=u=rwX,go=rX master/templates/ /root/templates/
 COPY --chmod=u=rwX,go=rX master/salt_master_local/ /srv/salt_master_local/
-COPY --chmod=u=rwX,go=rX master/salt_local/ /srv/salt_local/
 
-# GLPI Agent versions/hashes: master/salt_local/win/repo-ng/glpi_agent.sls,
-# delivery logic: formula/glpi_agent_dist.sls (applied via salt-call).
+# GLPI Agent versions/hashes and winrepo package definition:
+# formula/vars.yaml + master/salt_local/win/repo-ng/glpi_agent.sls.j2,
+# delivery and rendering: formula/glpi_agent_dist.sls, formula/salt_local.sls.
 RUN \
-  --mount=type=bind,source=master/salt_local/win,target=/opt/glpi-dist-src/win,readonly \
+  --mount=type=bind,source=master/salt_local,target=/opt/glpi-dist-src/master/salt_local,readonly \
   --mount=type=bind,source=formula,target=/opt/glpi-dist-src/formula,readonly \
 <<EOF
 set -euo pipefail
 salt-call --local --retcode-passthrough \
   --file-root /opt/glpi-dist-src \
-  state.sls formula.glpi_agent_dist
+  state.sls formula.salt_local,formula.glpi_agent_dist
 rm -rf /etc/salt/pki /etc/salt/minion_id /var/cache/salt
 EOF
 COPY --chmod=u=rwX,go=rX engines /srv/salt_extmod/engines/
