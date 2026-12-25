@@ -36,7 +36,7 @@ Download GLPI Agent AppImage:
     - mode: 755
     - makedirs: true
     - unless:
-      - {{ ('/usr/local/bin/glpi-inventory --version 2>/dev/null | grep -q "v' ~ version ~ '"') | tojson }}
+      - {{ ('/opt/saltbox/bin/glpi-inventory --version 2>/dev/null | grep -q "v' ~ version ~ '"') | tojson }}
 
 # FUSE-less manual install, see install_glpi_agent.sh for the steps
 # (extract -> swap -> AppRun --install --no-service).
@@ -45,6 +45,6 @@ Install GLPI Agent to /opt/glpi-agent:
     - source: salt://inventory/install_glpi_agent.sh
     - args: {{ (appimage ~ ' ' ~ cache_dir) | tojson }}
     - unless:
-      - {{ ('/usr/local/bin/glpi-inventory --version 2>/dev/null | grep -q "v' ~ version ~ '"') | tojson }}
+      - {{ ('/opt/saltbox/bin/glpi-inventory --version 2>/dev/null | grep -q "v' ~ version ~ '"') | tojson }}
     - require:
       - file: Download GLPI Agent AppImage

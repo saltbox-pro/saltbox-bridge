@@ -75,11 +75,13 @@ CATEGORY_LIST_SEPARATOR = ','
 LOCAL_GROUPS_MEMBERS_SEPARATOR = ','
 
 # The only supported agent is GLPI Agent installed by the Salt.Box
-# inventory states: the AppImage manual install on GNU/Linux puts binding
-# scripts to /usr/local/bin, the winrepo-ng MSI installs to Program Files.
-# Agents from arbitrary PATH locations are intentionally ignored: the
+# inventory states into the Salt.Box-owned prefixes: the AppImage manual
+# install on GNU/Linux (application /opt/saltbox/glpi-agent, binding
+# scripts /opt/saltbox/bin) and the winrepo-ng MSI with INSTALLDIR
+# (%ProgramFiles%\saltbox\glpi-agent). Agents from other locations,
+# including the vendor-default ones, are intentionally ignored: the
 # collection relies on the version Salt.Box delivers.
-GNU_LINUX_AGENT_BINS: tuple[str, ...] = ('/usr/local/bin/glpi-inventory',)
+GNU_LINUX_AGENT_BINS: tuple[str, ...] = ('/opt/saltbox/bin/glpi-inventory',)
 
 
 # Plain class because @dataclass may throw error on some Python versions because of Salt loader
@@ -296,7 +298,7 @@ def _with_bin_dir_in_path(bin_dir: Path) -> dict[str, str]:
 
 def _windows_glpi_bin_dir() -> Path:
     program_files = os.environ.get('ProgramW6432') or os.environ.get('ProgramFiles') or r'C:\Program Files'
-    return Path(program_files) / 'GLPI-Agent' / 'perl' / 'bin'
+    return Path(program_files) / 'saltbox' / 'glpi-agent' / 'perl' / 'bin'
 
 
 def _get_known_agents() -> list[InventoryAgent]:
