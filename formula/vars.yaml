@@ -32,8 +32,8 @@ glpi_agent_registry_url: "https://dev.saltbox.pro/api/v4/projects/12/packages/ge
 # Windows installers (winrepo-ng on the Master)
 glpi_agent_windows_x64_version: "1.22"
 glpi_agent_windows_x86_version: "1.7.3"
-glpi_agent_windows_x64_sha256: "d8c6dfdd2a6a7a59df0b84ae848300e7602c4bdf8c6cdc30edceefbc6844ba85"
-glpi_agent_windows_x86_sha256: "357a51f5c0ea8f7d844b774d2960862b0b4652fb50e1b957323a3482c3564409"
+glpi_agent_windows_x64_sha256: "c89f0ae8f01ff15df8230734742115ec7705f6eea6de0d8734757c05ff71288c"
+glpi_agent_windows_x86_sha256: "3b51eeef3ac443bb38a46a3e25047d90b3c852e1ad7b5ac7169a4140b8524ad3"
 # GNU/Linux AppImage (x86_64), installed to /opt/glpi-agent on minions by
 # inventory/linux_agent.sls
 glpi_agent_gnu_linux_version: "1.22"
