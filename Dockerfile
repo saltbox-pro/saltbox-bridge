@@ -80,15 +80,19 @@ COPY --chmod=u=rwX,go=rX master/salt_master_local/ /srv/salt_master_local/
 # GLPI Agent versions/hashes and winrepo package definition:
 # formula/vars.yaml + master/salt_local/win/repo-ng/glpi_agent.sls.j2,
 # delivery and rendering: formula/glpi_agent_dist.sls, formula/salt_local.sls.
+# The Salt fileserver cache keeps the downloaded distributions (MSI, AppImage)
+# across builds: file.managed reuses a cached source when its checksum matches
+# source_hash, so no network requests happen on warm cache.
 RUN \
   --mount=type=bind,source=master/salt_local,target=/opt/glpi-dist-src/master/salt_local,readonly \
   --mount=type=bind,source=formula,target=/opt/glpi-dist-src/formula,readonly \
+  --mount=type=cache,target=/var/cache/salt,sharing=locked,id=glpi-dist \
 <<EOF
 set -euo pipefail
 salt-call --local --retcode-passthrough \
   --file-root /opt/glpi-dist-src \
   state.sls formula.salt_local,formula.glpi_agent_dist
-rm -rf /etc/salt/pki /etc/salt/minion_id /var/cache/salt
+rm -rf /etc/salt/pki /etc/salt/minion_id
 EOF
 COPY --chmod=u=rwX,go=rX engines /srv/salt_extmod/engines/
 COPY --chmod=u=rwX,go=rX runners /srv/salt_extmod/runners/
