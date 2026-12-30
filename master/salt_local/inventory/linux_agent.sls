@@ -12,22 +12,30 @@ Sync Linux inventory modules:
     - refresh: true
 
 # GLPI Agent AppImage (SBX-1172): cross-distro build installed to
-# /opt/glpi-agent via the documented manual install (no FUSE required, the
-# AppImage content is extracted with --appimage-extract). The agent runs in
-# --no-service mode: no daemon, no 62354 port, inventory is collected on
-# demand by Salt via inventory.get.
+# /opt/saltbox/glpi-agent via the documented manual install (no FUSE
+# required, the AppImage content is extracted with --appimage-extract).
+# The agent runs in --no-service mode: no daemon, no 62354 port, inventory
+# is collected on demand by Salt via inventory.get.
 #
-# TODO(SBX-1172): verify runtime dependencies on the ТЗ target distros and
-# turn the relevant items into explicit pre-checks (or pkg.installed):
-#   - РЕД ОС 7.3+ / Альт СП, Сервер, Рабочая станция 10+: `libcrypt.so.1`
-#     may be missing, install the libxcrypt-compat package;
-#   - РЕД ОС 7.3+: the AppImage runtime links against the system glibc, old
-#     baselines may miss symbols — `glpi-inventory --version` in the state
-#     below is the canary;
-#   - libfuse2 is NOT required: the manual install path never mounts the
-#     AppImage (only `AppRun --install` from the extracted copy);
-#   - Astra Linux SE 1.7+ / CE 2.12+: verify installation and inventory
-#     collection end-to-end.
+# Runtime dependencies:
+#   - `libcrypt.so.1`: the perl interpreter inside the AppImage is linked
+#     against it (a legacy glibc assumption; libxcrypt is not bundled in
+#     the squashfs). Debian 12 / Astra SE 1.7 / ALT p11 ship it via glibc;
+#     РЕД ОС 7.3+ provides it only with the libxcrypt-compat package, so
+#     the state below installs the package when the library is missing
+#     (a libcrypt.so.1 -> .so.2 symlink does NOT work: XCRYPT ABI differs).
+#   - old baselines with an ancient glibc may miss symbols — the
+#     `glpi-inventory --version` checks in this state are the canary.
+
+# For RHEL-compatible (РЕД ОС 7.3+)
+Ensure libcrypt for GLPI Agent:
+  pkg.installed:
+    - name: libxcrypt-compat
+    - refresh: true
+    - onlyif: {{ ('! ldconfig -p 2>/dev/null | grep -q "libcrypt\\.so\\.1"') | tojson }}
+    - require:
+      - saltutil: Sync Linux inventory modules
+
 Download GLPI Agent AppImage:
   file.managed:
     - name: {{ (cache_dir ~ '/' ~ appimage) | tojson }}
@@ -37,6 +45,8 @@ Download GLPI Agent AppImage:
     - makedirs: true
     - unless:
       - {{ ('/opt/saltbox/bin/glpi-inventory --version 2>/dev/null | grep -q "v' ~ version ~ '"') | tojson }}
+    - require:
+      - pkg: Ensure libcrypt for GLPI Agent
 
 # FUSE-less manual install, see install_glpi_agent.sh for the steps
 # (extract -> swap -> AppRun --install --no-service).
@@ -48,3 +58,4 @@ Install GLPI Agent to /opt/glpi-agent:
       - {{ ('/opt/saltbox/bin/glpi-inventory --version 2>/dev/null | grep -q "v' ~ version ~ '"') | tojson }}
     - require:
       - file: Download GLPI Agent AppImage
+      - pkg: Ensure libcrypt for GLPI Agent
